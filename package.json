@@ -12,11 +12,13 @@
     "seed:benchmark": "pnpm --filter @zerosum/api run seed:benchmark",
     "benchmark:explain": "pnpm --filter @zerosum/api run benchmark:explain",
     "dev": "pnpm --filter @zerosum/api dev",
-    "build": "pnpm --filter @zerosum/api build",
-    "typecheck": "pnpm --filter @zerosum/api typecheck",
-    "lint": "pnpm --filter @zerosum/api lint",
-    "test": "pnpm --filter @zerosum/api test",
+    "build": "pnpm -r run build",
+    "typecheck": "pnpm -r run typecheck",
+    "lint": "pnpm -r run lint",
+    "test": "pnpm -r run test",
     "db:generate": "pnpm --filter @zerosum/api db:generate",
-    "db:migrate": "pnpm --filter @zerosum/api db:migrate"
+    "db:migrate": "pnpm --filter @zerosum/api db:migrate",
+    "dev:api": "pnpm --filter @zerosum/api dev",
+    "dev:web": "pnpm --filter @zerosum/web dev"
   }
 }

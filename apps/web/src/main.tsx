@@ -1,0 +1,99 @@
+import { StrictMode, lazy, Suspense, useEffect, useState, useSyncExternalStore } from "react";
+import { createRoot } from "react-dom/client";
+import { BrowserRouter, Link, NavLink, Route, Routes, useLocation } from "react-router-dom";
+import { QueryClient, QueryClientProvider, useQuery } from "@tanstack/react-query";
+import { ApiError, createClient, ready } from "./api";
+import { Leaderboard, Loading } from "./Leaderboard";
+import "@fontsource/barlow-condensed/latin-700.css";
+import "./style.css";
+
+const Auth = lazy(() => import("./Auth"));
+const Profile = lazy(() => import("./Profile"));
+const Privacy = lazy(() => import("./Privacy"));
+const queries = new QueryClient({ defaultOptions: { queries: {
+  staleTime: 30000,
+  retry: (count, error) => count < 1 && !(error instanceof ApiError && error.status < 500),
+} } });
+
+function App() {
+  const { pathname } = useLocation();
+  useEffect(() => { window.scrollTo(0, 0); }, [pathname]);
+  const [client] = useState(createClient);
+  const player = useSyncExternalStore(client.subscribe, client.player);
+  const [modal, setModal] = useState(false);
+  const [leaving, setLeaving] = useState(false);
+  const [notice, setNotice] = useState("");
+  const [slow, setSlow] = useState(false);
+  const health = useQuery({
+    queryKey: ["health"], queryFn: ready, retry: true, retryDelay: 5000, staleTime: Infinity,
+  });
+  const waking = !health.data && (slow || health.failureCount > 0);
+  useEffect(() => {
+    if (health.data) {
+      if (slow) void queries.invalidateQueries({ queryKey: ["ranked"] });
+      return;
+    }
+    if (health.failureCount) setSlow(true);
+    const timer = setTimeout(() => setSlow(true), 3000);
+    return () => clearTimeout(timer);
+  }, [health.data, health.failureCount, slow]);
+
+  const restore = useQuery({
+    queryKey: ["restore"], enabled: !!health.data, retry: false, staleTime: Infinity,
+    queryFn: async () => { await client.refresh(); return true; },
+    refetchOnReconnect: false, refetchOnWindowFocus: false,
+  });
+
+  async function logout() {
+    setLeaving(true);
+    setNotice("");
+    try {
+      await client.logout();
+      queries.removeQueries({ queryKey: ["ranked", "board", player?.id] });
+    } catch {
+      setNotice("Could not log out. Please retry.");
+    } finally {
+      setLeaving(false);
+    }
+  }
+
+  return <>
+    <header><div className="wrap flex items-center flex-wrap gap-x-8">
+      <Link className="brand flex items-center gap-2" to="/">
+        <svg width="31" height="28" viewBox="0 0 32 28" aria-hidden="true">
+          <path fill="currentColor" d="M5 2H32L13 21H29L25 26H0L19 7H1Z"/>
+          <path fill="currentColor" d="M2 11H11L5 17H0ZM30 17H21L27 11H32Z"/>
+        </svg>ZEROSUM
+      </Link>
+      <nav className="flex gap-6"><NavLink to="/">Leaderboard</NavLink>
+        <NavLink to="/privacy">Privacy &amp; Overview</NavLink></nav>
+      <div className="ml-auto flex items-center gap-3">
+        {player ? <>
+          <Link className="account" to={"/players/" + player.id}>{player.username} · {player.eloRating} ELO</Link>
+          <button disabled={leaving} onClick={logout}>Logout</button>
+        </> : <button className="primary" disabled={restore.isPending || restore.isFetching}
+          onClick={() => setModal(true)}>Sign In / Register</button>}
+      </div>
+    </div></header>
+    <main className="wrap tabular-nums">
+      {waking ? <p className="banner" role="status">Waking free-tier API (~30–50s)... Retrying automatically.</p> : null}
+      {notice ? <p role="alert">{notice}</p> : null}
+      {restore.isError && !player ? <p role="alert">Session restore failed. <button onClick={() => void restore.refetch()}>Retry</button></p> : null}
+      <Suspense fallback={<Loading />}>
+        <Routes>
+          <Route path="/" element={<Leaderboard client={client} userId={player?.id} />} />
+          <Route path="/players/:id" element={<Profile />} />
+          <Route path="/privacy" element={<Privacy />} />
+          <Route path="*" element={<Link to="/">Page unavailable · Back to leaderboard</Link>} />
+        </Routes>
+      </Suspense>
+      <Suspense fallback={<span role="status">Opening sign in…</span>}>
+        {modal ? <Auth client={client} close={() => setModal(false)} /> : null}
+      </Suspense>
+    </main>
+  </>;
+}
+
+createRoot(document.getElementById("root")!).render(
+  <StrictMode><QueryClientProvider client={queries}><BrowserRouter><App /></BrowserRouter></QueryClientProvider></StrictMode>,
+);

@@ -1,0 +1,123 @@
+@import "tailwindcss";
+
+:root {
+  color-scheme: dark;
+  --line: #283136;
+  --panel: #12181b;
+  --dim: #a2b0b6;
+  --green: #52edb2;
+  --display: "Barlow Condensed", sans-serif;
+  font: 15px/1.5 Arial, sans-serif;
+  color: #f0f5f5;
+  background: #0a0e10;
+}
+.wrap { width: min(1060px, 92%); margin: auto }
+header { position: sticky; top: 0; z-index: 2; background: #0d1215; border-bottom: 1px solid var(--line) }
+header .wrap { min-height: 70px }
+.brand { font: 700 26px var(--display); letter-spacing: .05em }
+.brand svg, .eyebrow, .active, .rating, .standing b { color: var(--green) }
+nav a { font-size: 14px; font-weight: bold; padding: 24px 0; color: var(--dim); border-bottom: 2px solid transparent }
+nav .active { border-color: currentColor }
+button, input, .account {
+  font: 600 14px Arial, sans-serif;
+  border: 1px solid #354046;
+  border-radius: 4px;
+  background: var(--panel);
+  padding: 10px 15px;
+}
+button, summary { cursor: pointer }
+button:disabled { opacity: .5; cursor: default }
+.primary { background: var(--green); color: #072218; border-color: transparent }
+button:hover:enabled, .account:hover { border-color: var(--green); filter: brightness(1.14) }
+a:hover { color: var(--green) }
+.account { border-radius: 24px; max-width: 25vw; overflow: hidden; white-space: nowrap; text-overflow: ellipsis }
+:focus-visible { outline: 2px solid var(--green); outline-offset: 3px }
+main { padding: clamp(26px, 4vw, 54px) 0 60px }
+.hero { position: relative; isolation: isolate; margin-bottom: 36px }
+.hero::after {
+  content: ""; position: absolute; inset: -16px 0 -16px auto; width: 40%; z-index: -1;
+  background: url("./terrain.svg") right center / cover no-repeat;
+  mask-image: linear-gradient(90deg, transparent, black 65%);
+}
+.eyebrow, th, dt, .rank, .game b, .rules span {
+  font: bold 12px/1.4 Consolas, monospace; letter-spacing: .09em; text-transform: uppercase;
+}
+.eyebrow { letter-spacing: .19em }
+h1, h2, dd { font-family: var(--display); text-transform: uppercase; line-height: 1.04; overflow-wrap: anywhere }
+h1 { font-size: clamp(38px, 6vw, 68px); margin: 9px 0 16px }
+h2 { font-size: 26px; letter-spacing: .025em }
+p, small, .muted, time, dt, th, details { color: var(--dim) }
+.rules span { margin-left: 18px; padding-left: 18px; border-left: 1px solid #465156; text-transform: none }
+.standing { padding: 16px; margin-bottom: 24px; border: 1px solid #29614d; background: #10251f }
+.toolbar { margin-bottom: 14px }
+small { font: 13px/1.4 Arial, sans-serif; text-transform: none; letter-spacing: normal }
+h2 small { margin-left: 8px; vertical-align: middle }
+input { width: 100%; background: #0c1114; font-weight: normal }
+.search { width: min(44%, 248px); position: relative }
+.search input { padding-left: 38px }
+.search::before, .search::after { content: ""; position: absolute; pointer-events: none }
+.search::before { border: 2px solid var(--dim); width: 13px; height: 13px; top: 11px; left: 14px; border-radius: 50% }
+.search::after { width: 7px; height: 2px; top: 24px; left: 24px; background: var(--dim); transform: rotate(45deg) }
+table, dl div, li, dialog { background: var(--panel); border: 1px solid var(--line) }
+table { width: 100%; table-layout: fixed }
+th, td { padding: 13px 22px; text-align: right; border-bottom: 1px solid var(--line) }
+th { background: #192125 }
+:is(td,th):first-child { width: 10%; text-align: center }
+:is(td,th):nth-child(2) { text-align: left; width: 36%; overflow-wrap: anywhere }
+:is(td,th):last-child { width: 23% }
+td a { font-weight: 600 }
+tbody tr { position: relative }
+td a::after { content: ""; position: absolute; inset: 0 }
+tbody tr:hover, tr:focus-within { background: #1c272b }
+.self { background: #10241e }
+.rank { color: var(--dim); font-size: 14px }
+.r1, .r2, .r3 { display: inline-block; width: 34px; transform: skew(-10deg); color: #101418 }
+.r1 { background: #f5c766 }
+.r2 { background: #becdd5 }
+.r3 { background: #de986d }
+.meter { width: 40%; height: 4px; display: inline-block; background: #2c383b; vertical-align: middle; margin-right: 16px }
+.meter span { display: block; height: 100%; background: #49bc93 }
+.empty, .banner, [role=alert] { padding: 18px; margin-bottom: 16px; background: #1b2225 }
+.banner, .forfeit { color: #ffd27d; background: #302816 }
+[role=alert], .loss { color: #ff939b; background: #351c22 }
+.win { color: var(--green); background: #113328 }
+.draw { background: #303a40 }
+dl div, li { padding: 18px }
+dd { font-size: 34px; margin: 8px 0 }
+.game { display: grid; grid-template-columns: 1fr 1.5fr 1fr 2fr 1fr 1fr; align-items: center; gap: 12px }
+.game b { text-align: center; padding: 5px; border-radius: 3px }
+time { text-align: right; font-size: 13px }
+details { margin-top: 10px }
+dialog { width: min(400px, 92%); margin: auto; padding: 26px; color: inherit }
+dialog::backdrop { background: #030609cc }
+dialog input { margin-top: 5px }
+article p { line-height: 1.75; margin: 12px 0 26px }
+@media (max-width: 800px) {
+  header .wrap { padding-top: 12px }
+  nav { order: 3; width: 100% }
+  nav a { padding: 12px 0 }
+  .rules span { display: block; padding: 0; margin: 8px 0 0; border: none }
+  .hero::after { opacity: .45 }
+  .game { grid-template-columns: repeat(3,1fr); font-size: 13px }
+  .meter { display: none }
+  th, td { padding: 12px 5px }
+  :is(td,th):nth-child(2) { width: 34% }
+  :is(td,th):last-child { width: 19%; padding-right: 10px }
+  :is(td,th):first-child { width: 13% }
+}
+@media (max-width: 520px) {
+  body { font-size: 13px }
+  .brand { font-size: 21px }
+  header .wrap { column-gap: 4px }
+  button, input, .account { font-size: 12px; padding: 10px 8px }
+  .search input { padding-left: 30px }
+  .search::before { left: 8px }
+  .search::after { left: 18px }
+  th, dt, .game b { font-size: 10px; letter-spacing: 0 }
+  .rank { font-size: 12px; width: 25px }
+  h2 { font-size: 21px }
+  h2 small { display: block; margin: 0 }
+  dl div, li { padding: 10px }
+  .game { gap: 8px }
+  dd small { display: block }
+}

@@ -46,6 +46,8 @@ jobs:
       - run: pnpm typecheck
       - run: pnpm lint
       - run: pnpm db:migrate
-      - run: pnpm test
-      - run: pnpm build
+      - name: Test API integration, web sessions and Pages proxy
+        run: pnpm test
+      - name: Build API and Vite dashboard
+        run: pnpm build
       - run: docker build -f apps/api/Dockerfile .
