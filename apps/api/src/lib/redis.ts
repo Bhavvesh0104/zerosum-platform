@@ -1,3 +1,4 @@
+import { z } from "zod";
 import { Redis } from "ioredis";
 import { db } from "../db/client.js";
 import { players } from "../db/schema.js";
@@ -12,23 +13,24 @@ redis.on("error", () => console.warn("Redis connection failed"));
 
 export const leaderboardKey = "leaderboard:global";
 
-export async function upsertPlayerRank(id: string, rating: number) {
-  await redis.zadd(leaderboardKey, rating, id);
-}
-
-export async function getPlayerRank(id: string) {
-  const rank = await redis.zrevrank(leaderboardKey, id);
-  return rank === null ? null : rank + 1;
-}
+const playerId = z.uuid();
 
 export async function getTopRange(offset: number, limit: number) {
-  const values = await redis.zrevrange(leaderboardKey, offset, offset + limit - 1, "WITHSCORES");
+  const result = await redis.multi()
+    .zrevrange(leaderboardKey, offset, offset + limit - 1, "WITHSCORES")
+    .zcard(leaderboardKey).exec();
+  if (!result || result.some(([error]) => error)) return null;
+  const values = result[0]?.[1];
+  const totalPlayers = result[1]?.[1];
+  if (!Array.isArray(values) || typeof totalPlayers !== "number" || !totalPlayers) return null;
   const rows = [];
   for (let i = 0; i < values.length; i += 2) {
     const id = values[i];
-    if (id) rows.push({ id, eloRating: Number(values[i + 1]) });
+    const eloRating = Number(values[i + 1]);
+    if (typeof id !== "string" || !playerId.safeParse(id).success || !Number.isInteger(eloRating)) return null;
+    rows.push({ id, eloRating });
   }
-  return rows;
+  return { scores: rows, totalPlayers };
 }
 
 async function rebuild() {

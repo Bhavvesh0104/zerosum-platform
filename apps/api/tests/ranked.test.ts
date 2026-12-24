@@ -292,6 +292,35 @@ test.each(["valkey", "postgres"])("tiered signed wins use %s positions and prese
   await rebuildLeaderboardFromDb();
 });
 
+test("history exposes only v2 rating fields from the requested player's perspective", async () => {
+  const a = await player(1200), b = await player(1000);
+  await rebuildLeaderboardFromDb();
+  const result = await dedicated(JSON.stringify({
+    ...summary(a, b), result: "forfeit", metadata: { dispute: "private" },
+  }));
+  expect(result.statusCode).toBe(201);
+  const history = async (id = a.id) => {
+    const response = await app.inject("/api/v1/players/" + id + "/matches");
+    expect(response.statusCode).toBe(200);
+    expect(response.body).not.toContain("private");
+    return response.json<{ items: { eloBreakdown?: unknown }[] }>().items[0];
+  };
+  const expectedA = 1 / (1 + 10 ** -0.5);
+  for (const p of [a, b]) {
+    const item = await history(p.id.toUpperCase());
+    expect(item).not.toHaveProperty("metadata");
+    expect(item?.eloBreakdown).toEqual({
+      model: "bo3-v2", kEffective: 32, movMultiplier: 1,
+      expectedScore: p === a ? expectedA : 1 - expectedA,
+      forfeitPenaltyBurned: 8, lookupSource: "valkey",
+    });
+  }
+  await db.update(matches).set({ metadata: { eloBreakdown: {
+    model: "bo3-v2", effectiveK: 32, margin: 1, expectedA, burned: 8, source: "private",
+  } } });
+  expect(await history()).not.toHaveProperty("eloBreakdown");
+});
+
 test("stale Valkey scores cannot override locked ratings on a floor-limited win", async () => {
   const a = await player(100), b = await player(103);
   await redis.zadd(leaderboardKey, 2000, a.id, 103, b.id);

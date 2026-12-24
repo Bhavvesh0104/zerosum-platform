@@ -56,7 +56,9 @@ Run `pnpm typecheck`, `pnpm lint`, `pnpm test` and `pnpm build` from the root. I
 | --- | --- |
 | Neon | Supply the pooled PostgreSQL URL as `DATABASE_URL` and the direct URL as `DATABASE_DIRECT_URL` for migrations. Run `pnpm db:migrate` with the target environment before starting the API. |
 | Upstash | Supply the TLS Redis connection string as `REDIS_URL` (`rediss://`). |
-| Render | Use the repository root and `apps/api/Dockerfile`. Set the datastore URLs, independent `JWT_SECRET` and `HMAC_SECRET` values (32+ characters), `NODE_ENV=production`, `HOST=0.0.0.0`, `COOKIE_SAME_SITE=lax` and `CORS_ORIGIN` equal to the exact HTTPS Pages origin without a trailing slash. Use the assigned `PORT`. |
-| Cloudflare Pages | Project root `apps/web`, build with `pnpm build` there, output `dist`. Include the sibling `functions/` directory. Set the Functions runtime variable `API_ORIGIN` to the HTTPS Render origin without a path. Leave `VITE_API_BASE_URL` empty. |
+| Render | Use the repository root and `apps/api/Dockerfile`. Set the datastore URLs, independent `JWT_SECRET` and `HMAC_SECRET` values (32+ characters), `NODE_ENV=production`, `HOST=0.0.0.0`, `COOKIE_SAME_SITE=lax` and `CORS_ORIGIN` equal to the exact HTTPS Pages origin without a trailing slash. Use the assigned `PORT`. Set `TRUST_PROXY_HOPS=1` behind Render ingress. For Pages forwarding, set an independent random `PROXY_SHARED_SECRET` (32+ characters). |
+| Cloudflare Pages | Project root `apps/web`, build with `pnpm build` there, output `dist`. Include the sibling `functions/` directory. Set the Functions runtime variable `API_ORIGIN` to the HTTPS Render origin without a path. Store the matching `PROXY_SHARED_SECRET` as a Functions runtime secret. Leave `VITE_API_BASE_URL` empty. Set `VITE_PRIVACY_CONTACT_EMAIL` at build time for the public deletion contact. |
 
-Keep credentials out of the web build. Publish the deployment links above and replace the deletion contact placeholder on `/privacy` before public review.
+Keep `TRUST_PROXY_HOPS=0` (default) for direct connections. Use one hop only when the ingress appends the actual connecting IP to the right of `X-Forwarded-For` and the application port cannot be reached around it. Verify that behavior on Render. Pages replaces caller-supplied ZeroSum forwarding headers with the Cloudflare visitor IP and shared secret. Missing or invalid credentials or addresses fall back to Fastify's request IP.
+
+Keep credentials out of the web build. Publish the deployment links above and verify the deletion contact on `/privacy` before public review.

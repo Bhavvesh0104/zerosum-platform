@@ -3,6 +3,7 @@ import { randomUUID } from "node:crypto";
 import { sql } from "drizzle-orm";
 import { afterAll, beforeEach, expect, test, vi } from "vitest";
 import { buildApp } from "../src/app.js";
+import { env } from "../src/env.js";
 import { db } from "../src/db/client.js";
 import { matches, playerMatchStats, players } from "../src/db/schema.js";
 import { leaderboardKey, redis } from "../src/lib/redis.js";
@@ -28,6 +29,32 @@ afterAll(async () => {
   } finally {
     await app.close();
   }
+});
+
+async function remaining(chain: string, ip: string, credential?: string) {
+  const response = await post("refresh", undefined, {
+    "x-forwarded-for": chain,
+    "x-zerosum-client-ip": ip,
+    ...(credential ? { "x-zerosum-proxy-secret": credential } : {}),
+  });
+  expect(response.statusCode).toBe(401);
+  return Number(response.headers["x-ratelimit-remaining"]);
+}
+
+test("auth limits use authenticated Pages IPs or the closest forwarded hop", async () => {
+  const secret = env.PROXY_SHARED_SECRET;
+  if (!secret) throw new Error("Missing test proxy secret");
+  const chain = "192.0.2.1, 203.0.113.8";
+  expect(await remaining(chain, "198.51.100.1", secret)).toBe(999);
+  expect(await remaining(chain, "2001:db8::1", secret)).toBe(999);
+  expect(await remaining(chain, "198.51.100.1", secret)).toBe(998);
+
+  expect(await remaining(chain, "198.51.100.1")).toBe(999);
+  expect(await remaining("192.0.2.2, 203.0.113.8", "2001:db8::1", "x".repeat(secret.length))).toBe(998);
+  expect(await remaining(chain, "198.51.100.2", "short")).toBe(997);
+  expect(await remaining(chain, "invalid", secret)).toBe(996);
+  expect(await remaining("192.0.2.1, 203.0.113.9", "198.51.100.1")).toBe(999);
+  expect(await remaining(chain, "203.0.113.8", secret)).toBe(995);
 });
 
 test("liveness and readiness", async () => {
@@ -127,6 +154,22 @@ async function seed() {
   return [a.id, b.id] as const;
 }
 
+test("registration after cache eviction restores existing players before pagination", async () => {
+  await seed();
+  expect((await post("register", account)).statusCode).toBe(201);
+  const page = await app.inject("/api/v1/leaderboard?limit=1");
+  expect(page.json()).toMatchObject({ totalPlayers: 3, items: [{ username: "bravo" }] });
+});
+
+test("empty leaderboard pages retain the population with and without cache", async () => {
+  const url = "/api/v1/leaderboard?offset=2&limit=2";
+  expect((await app.inject(url)).json()).toEqual({ items: [], totalPlayers: 0 });
+  await seed();
+  expect((await app.inject(url)).json()).toEqual({ items: [], totalPlayers: 2 });
+  await vi.waitFor(async () => expect(await redis.zcard(leaderboardKey)).toBe(2));
+  expect((await app.inject(url)).json()).toEqual({ items: [], totalPlayers: 2 });
+});
+
 test("Redis order, current player, SQL fallback and async repopulation", async () => {
   const session = (await post("register", account)).json<Session>();
   const [a, b] = await seed();
@@ -134,10 +177,12 @@ test("Redis order, current player, SQL fallback and async repopulation", async (
   await redis.zadd(leaderboardKey, 1500, a, 1200, b);
   const url = "/api/v1/leaderboard";
   const cached = await app.inject({ url: url + "?limit=2", headers: bearer(session.accessToken) });
+  expect(cached.json()).toHaveProperty("totalPlayers", 3);
   expect(cached.json<Board>().items.map(row => row.id)).toEqual([a, b]);
   expect(cached.json<Board>().currentPlayer).toMatchObject({ id: session.player.id, rank: 3 });
   await redis.del(leaderboardKey);
   const fallback = await app.inject(url);
+  expect(fallback.json()).toHaveProperty("totalPlayers", 3);
   expect(fallback.json<Board>().items.map(row => row.id)).toEqual([b, a, session.player.id]);
   await vi.waitFor(async () => expect(await redis.zrevrange(leaderboardKey, 0, -1)).toEqual([b, a, session.player.id]));
 });

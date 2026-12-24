@@ -1,3 +1,5 @@
+const contact = import.meta.env.VITE_PRIVACY_CONTACT_EMAIL?.trim();
+
 export default function Privacy() {
   return <article className="max-w-2xl">
     <div className="eyebrow">ZeroSum / 1v1</div>
@@ -19,6 +21,9 @@ export default function Privacy() {
       access token in memory. Logging out revokes the session and clears the cookie.</p>
     <h2>Account deletion</h2>
     <p>Deletion requests should include your username and come from your registered email.
-      Contact address pending publication. Never include your password.</p>
+      Never include your password.</p>
+    <p>{contact && /^[^\s@?#]+@[^\s@?#]+\.[^\s@?#]+$/.test(contact)
+      ? <>Email <a href={"mailto:" + contact}>{contact}</a> to request deletion.</>
+      : "A privacy contact address will be published here before launch."}</p>
   </article>;
 }

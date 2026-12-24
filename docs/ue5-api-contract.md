@@ -35,7 +35,8 @@ A 202 response carries `{status:"awaiting_peer",graceWindowMs}`. Retry the uncha
 
 ## Reads and failures
 
-- GET `/leaderboard?limit=50&offset=0` returns `{items}` with one-based rank, id, username, eloRating, wins and losses. A bearer token adds `currentPlayer`.
+- GET `/leaderboard?limit=50&offset=0` returns `{items,totalPlayers}`. `totalPlayers` is the integer population before pagination, including on empty pages. Request another page while `offset + limit < totalPlayers`. Each item has one-based rank, id, username, eloRating, wins and losses. A bearer token adds `currentPlayer`.
 - GET `/players/:id` adds createdAt and winRate (fraction) to the standing. Authenticated GET `/players/me` also includes email.
 - GET `/players/:id/matches?limit=20` returns `{items,nextCursor}`. Append the opaque cursor as `cursor` until null. Items include matchId, playedAt, both participant IDs, winnerId, result, mode, winnerScore, loserScore, mapName, durationSec, kills, deaths, headshots, eloBefore, eloAfter and eloDelta. Both list limits accept 1–100.
+- History items with valid v2 data also include a top-level `eloBreakdown` object. It contains only `model` ("bo3-v2"), `kEffective` (shared K), `movMultiplier` (margin multiplier), `expectedScore` (0–1 for the requested player), `forfeitPenaltyBurned` (integer points removed from the leaver, 0–8 for the match) and `lookupSource` ("valkey" or "postgres"). All three calculation fields are numbers. Missing or malformed breakdowns are omitted. Raw metadata is private.
 - Errors normally use `{error:{code,message,requestId,details?}}`. Validation details contain path and code. Correct 400 inputs, renew an expired access token once on 401, reauthenticate on invalid refresh, stop on 403, handle expired tickets on 404 and back off on 429 or 5xx.

@@ -5,7 +5,7 @@ import { z } from "zod";
 import { db } from "../../db/client.js";
 import { players } from "../../db/schema.js";
 import { env } from "../../env.js";
-import { upsertPlayerRank } from "../../lib/redis.js";
+import { leaderboardKey, rebuildLeaderboardFromDb, redis } from "../../lib/redis.js";
 import { ApiError } from "../../middleware/errors.js";
 import { consume, identity, issue, maxAge } from "./tokens.js";
 
@@ -60,8 +60,15 @@ export async function authRoutes(app: FastifyInstance) {
       if (!player) throw new ApiError(409, "CONFLICT", "Username or email already registered");
       return issue(tx, player);
     });
-    await upsertPlayerRank(session.player.id, session.player.eloRating)
-      .catch(() => req.log.warn("Leaderboard seed failed"));
+    try {
+      const { id, eloRating } = session.player;
+      const batch = await redis.multi().zadd(leaderboardKey, "NX", eloRating, id).zcard(leaderboardKey).exec();
+      if (!batch || batch.some(([error]) => error)) throw new Error("Leaderboard seed failed");
+      // Registration may be the first write after eviction of the entire ladder.
+      if (batch[1]?.[1] === 1) await rebuildLeaderboardFromDb();
+    } catch {
+      req.log.warn("Leaderboard seed failed");
+    }
     return respond(req, reply.code(201), session);
   });
 

@@ -2,7 +2,7 @@ type Player = { id: string; username: string; eloRating: number };
 type Session = { accessToken: string; player: Player & { email: string } };
 export type Standing = Player & { wins: number; losses: number; rank: number };
 export type Profile = Standing & { createdAt: string; winRate: number };
-export type Board = { items: Standing[]; currentPlayer?: Standing };
+type Board = { totalPlayers: number; items: Standing[]; currentPlayer?: Standing };
 export type Config = {
   mapPool: string[];
   rules: { maxRounds: number; roundsToWin: number; killLimit: number; timeLimitSec: number };
@@ -12,10 +12,13 @@ export type Match = {
   eloBefore: number; eloAfter: number; eloDelta: number; mode: "ranked" | "custom";
   result: "win" | "draw" | "forfeit"; winnerId: string | null; playerAId: string;
   playerBId: string; mapName: string; winnerScore: number; loserScore: number; durationSec: number;
-  metadata?: { eloBreakdown?: { effectiveK: number; margin: number; burned: number } };
+  eloBreakdown?: {
+    model: "bo3-v2"; kEffective: number; movMultiplier: number; expectedScore: number;
+    forfeitPenaltyBurned: number; lookupSource: "valkey" | "postgres";
+  };
 };
 export type HistoryPage = { items: Match[]; nextCursor: string | null };
-export type Credentials = { password: string } & ({ identifier: string } | { username: string; email: string });
+type Credentials = { password: string } & ({ identifier: string } | { username: string; email: string });
 
 export class ApiError extends Error {
   constructor(readonly status: number, message: string) {
@@ -24,17 +27,32 @@ export class ApiError extends Error {
 }
 
 const base = (import.meta.env.VITE_API_BASE_URL ?? "").replace(/\/$/, "");
-async function request<T>(path: string, init: RequestInit = {}): Promise<T> {
+function errorMessage(body: unknown, status: number) {
+  const fallback = "Request failed (" + status + ")";
+  if (!body || typeof body !== "object" || !("error" in body)) return fallback;
+  const error = body.error;
+  if (!error || typeof error !== "object") return fallback;
+  if ("details" in error && Array.isArray(error.details)) {
+    const fields = error.details.flatMap((issue: unknown) => {
+      if (!issue || typeof issue !== "object" || !("path" in issue) || !Array.isArray(issue.path)) return [];
+      return issue.path.filter(part => typeof part === "string");
+    });
+    if (fields.length) return "Check " + fields.join(", ");
+  }
+  return "message" in error && typeof error.message === "string" ? error.message : fallback;
+}
+
+async function send(path: string, init: RequestInit) {
   const response = await fetch(base + path, { ...init, credentials: "include" });
   if (!response.ok) {
-    const body = await response.json().catch(() => null) as {
-      error?: { message?: string; details?: { path: string[]; code: string }[] };
-    } | null;
-    const fields = body?.error?.details?.map(issue => issue.path.join(".")).filter(Boolean);
-    throw new ApiError(response.status, fields?.length ? "Check " + fields.join(", ") :
-      body?.error?.message ?? "Request failed (" + response.status + ")");
+    const body: unknown = await response.json().catch(() => null);
+    throw new ApiError(response.status, errorMessage(body, response.status));
   }
-  return response.status === 204 ? undefined as T : response.json();
+  return response;
+}
+
+async function request<T>(path: string, init: RequestInit): Promise<T> {
+  return (await send(path, init)).json();
 }
 
 export function get<T>(path: string, signal?: AbortSignal) {
@@ -47,8 +65,8 @@ export async function ready() {
   return true;
 }
 
-function auth<T>(action: string, body?: Credentials) {
-  return request<T>("/api/v1/auth/" + action, {
+function auth(action: "register" | "login" | "refresh", body?: Credentials) {
+  return request<Session>("/api/v1/auth/" + action, {
     method: "POST",
     ...(body ? { headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) } : {}),
   });
@@ -69,7 +87,7 @@ export function createClient() {
     if (!refreshPromise) {
       const rotate = async () => {
         try {
-          update(await auth<Session>("refresh"));
+          update(await auth("refresh"));
         } catch (error) {
           if (!(error instanceof ApiError && error.status === 401)) throw error;
           update(null);
@@ -91,13 +109,13 @@ export function createClient() {
     refresh,
     async signIn(fields: Credentials) {
       await refreshPromise;
-      update(await auth<Session>("identifier" in fields ? "login" : "register", fields));
+      update(await auth("identifier" in fields ? "login" : "register", fields));
     },
     async logout() {
       loggingOut = true;
       try {
         await refreshPromise?.catch(() => undefined);
-        await auth<void>("logout");
+        await send("/api/v1/auth/logout", { method: "POST" });
         update(null);
       } finally {
         loggingOut = false;

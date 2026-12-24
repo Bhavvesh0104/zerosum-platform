@@ -5,7 +5,12 @@ const app = buildApp();
 for (const signal of ["SIGINT", "SIGTERM"]) {
   process.once(signal, async () => {
     app.log.info({ signal }, "Stopping API");
-    await app.close();
+    try {
+      await app.close();
+    } catch {
+      app.log.error("API shutdown failed");
+      process.exitCode = 1;
+    }
   });
 }
 try {

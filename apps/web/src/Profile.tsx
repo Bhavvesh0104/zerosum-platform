@@ -14,7 +14,7 @@ function elapsed(time: string) {
 function Game({ match: m, id }: { match: Match; id: string }) {
   const won = m.winnerId === id;
   const result = m.result === "win" ? won ? "win" : "loss" : m.result;
-  const breakdown = m.metadata?.eloBreakdown;
+  const breakdown = m.eloBreakdown;
   const scores = [m.winnerScore, m.loserScore];
   return <li>
     <div className="game">
@@ -28,7 +28,9 @@ function Game({ match: m, id }: { match: Match; id: string }) {
       <time dateTime={m.playedAt} title={new Date(m.playedAt).toLocaleString()}>{elapsed(m.playedAt)}</time>
     </div>
     {breakdown ? <details><summary>Rating calculation</summary>
-      Effective K {breakdown.effectiveK.toFixed(2)} · MOV {breakdown.margin.toFixed(3)} · Forfeit burn {breakdown.burned}
+      Effective K {breakdown.kEffective.toFixed(2)} &middot; MOV {breakdown.movMultiplier.toFixed(3)}{" "}
+      &middot; Expected score {percent(breakdown.expectedScore, 1)} &middot; Forfeit burn {breakdown.forfeitPenaltyBurned}
+      {" "}&middot; Ladder source {breakdown.lookupSource}
     </details> : null}
   </li>;
 }

@@ -1,7 +1,7 @@
 import { useDeferredValue, useState } from "react";
 import { Link, useSearchParams } from "react-router-dom";
 import { useQuery } from "@tanstack/react-query";
-import { get, type Board, type Client, type Config, type Standing } from "./api";
+import { get, type Client, type Config, type Standing } from "./api";
 
 export const percent = (n: number, total: number) => total ? (100 * n / total).toFixed(1) + "%" : "—";
 
@@ -51,12 +51,7 @@ export function Leaderboard({ client, userId }: { client: Client; userId?: strin
   const items = board.data?.items ?? [];
   const current = board.data?.currentPlayer;
   const visible = items.filter(p => p.username.toLowerCase().includes(filter));
-  // The API has no total. Probe only at a full page boundary.
-  const next = useQuery({
-    queryKey: ["ranked", "more", offset],
-    enabled: items.length === 50 && offset + 50 <= 2147483647,
-    queryFn: async ({ signal }) => (await get<Board>("/leaderboard?limit=1&offset=" + (offset + 50), signal)).items.length > 0,
-  });
+  const total = board.data?.totalPlayers ?? 0;
   function move(step: number) {
     setSearch("");
     setParams({ page: String(offset / 50 + 1 + step) });
@@ -85,9 +80,9 @@ export function Leaderboard({ client, userId }: { client: Client; userId?: strin
       </table> : <p className="empty">{filter ? "No matches on this page. Clear the search or try another page." :
         offset ? "No further players. Go back to the previous page." : "No standings yet. Register to join the ladder."}</p>}
     <div className="flex gap-2 items-center mt-5">
-      <small className="mr-auto">Page {offset / 50 + 1}{items.length ? ` · Ranks ${offset + 1}–${offset + items.length}` : ""}</small>
+      <small className="mr-auto">Page {offset / 50 + 1}{total ? ` of ${Math.ceil(total / 50)} (${total} players)` : ""}{items.length ? ` · Ranks ${offset + 1}–${offset + items.length}` : ""}</small>
       <button disabled={!offset} onClick={() => move(-1)}>Prev</button>
-      <button disabled={items.length !== 50 || next.data === false || next.isPending} onClick={() => move(1)}>Next</button>
+      <button disabled={offset + 50 >= total || offset + 50 > 2147483647} onClick={() => move(1)}>Next</button>
     </div>
   </>;
 }

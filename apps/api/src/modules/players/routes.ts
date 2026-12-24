@@ -7,7 +7,27 @@ import { ApiError } from "../../middleware/errors.js";
 import { authenticate } from "../auth/tokens.js";
 import { rankFor, summary } from "../leaderboard/routes.js";
 
-const params = z.strictObject({ id: z.uuid() });
+const rating = z.object({
+  model: z.literal("bo3-v2"),
+  effectiveK: z.number().positive(),
+  margin: z.number().positive(),
+  expectedA: z.number().min(0).max(1),
+  burned: z.int().min(0).max(8),
+  source: z.enum(["valkey", "postgres"]),
+});
+
+function publicRating(value: unknown, isPlayerA: boolean) {
+  const parsed = rating.safeParse(value);
+  if (!parsed.success) return undefined;
+  const { model, effectiveK, margin, expectedA, burned, source } = parsed.data;
+  return {
+    model, kEffective: effectiveK, movMultiplier: margin,
+    expectedScore: isPlayerA ? expectedA : 1 - expectedA,
+    forfeitPenaltyBurned: burned, lookupSource: source,
+  };
+}
+
+const params = z.strictObject({ id: z.uuid().toLowerCase() });
 const cursorSchema = z.strictObject({ playedAt: z.iso.datetime(), matchId: z.uuid() });
 
 function decode(value: string) {
@@ -30,6 +50,7 @@ async function profile(id: string, self: boolean) {
 export function historyQuery(id: string, limit: number, after?: z.infer<typeof cursorSchema>) {
   return db.select({
     matchId: s.matchId,
+    ratingData: sql<unknown>`${m.metadata} -> 'eloBreakdown'`,
     // A JS Date would drop the last three digits of PostgreSQL timestamps.
     playedAt: sql<string>`to_char(${s.playedAt} at time zone 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US"Z"')`,
     kills: s.kills, deaths: s.deaths, headshots: s.headshots,
@@ -66,6 +87,11 @@ export async function playerRoutes(app: FastifyInstance) {
         playedAt: last.playedAt, matchId: last.matchId,
       })).toString("base64url");
     }
-    return { items, nextCursor };
+    return {
+      items: items.map(({ ratingData, ...item }) => ({
+        ...item, eloBreakdown: publicRating(ratingData, item.playerAId === id),
+      })),
+      nextCursor,
+    };
   });
 }

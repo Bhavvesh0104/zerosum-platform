@@ -24,7 +24,7 @@ it("rotates once for concurrent and late 401s, retrying with the new JWT", async
       rotations++;
       return session("new");
     }
-    if (new Headers(init.headers).get("Authorization") === "Bearer new") return Response.json({ items: [] });
+    if (new Headers(init.headers).get("Authorization") === "Bearer new") return Response.json({ items: [], totalPlayers: 0 });
     return url.endsWith("offset=100") ? late.promise : denied();
   });
   const client = createClient();
@@ -32,8 +32,13 @@ it("rotates once for concurrent and late 401s, retrying with the new JWT", async
   const pending = client.leaderboard(100);
   await Promise.all([client.leaderboard(0), client.leaderboard(50)]);
   late.resolve(denied());
-  expect(await pending).toEqual({ items: [] });
+  expect(await pending).toEqual({ items: [], totalPlayers: 0 });
   expect(rotations).toBe(1);
+});
+
+it("handles malformed upstream validation details without throwing a TypeError", async () => {
+  vi.stubGlobal("fetch", async () => Response.json({ error: { details: [null, { path: 1 }] } }, { status: 400 }));
+  await expect(createClient().refresh()).rejects.toMatchObject({ status: 400, message: "Request failed (400)" });
 });
 
 it("does not loop on a second unauthorized response", async () => {
