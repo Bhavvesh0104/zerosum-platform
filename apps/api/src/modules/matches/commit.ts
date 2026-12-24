@@ -1,7 +1,7 @@
-import { asc, eq, inArray } from "drizzle-orm";
+import { asc, eq, inArray, sql } from "drizzle-orm";
 import type { FastifyBaseLogger } from "fastify";
 import { db } from "../../db/client.js";
-import { matches, playerMatchStats, players } from "../../db/schema.js";
+import { matches, playerMatchStats, players, playerStats } from "../../db/schema.js";
 import { leaderboardKey, rebuildLeaderboardFromDb, redis } from "../../lib/redis.js";
 import { ApiError } from "../../middleware/errors.js";
 import { rateMatch } from "./elo.js";
@@ -17,6 +17,16 @@ function duplicate(error: unknown) {
   const cause = error instanceof Error && error.cause ? error.cause : error;
   return cause instanceof Error && "code" in cause && cause.code === "23505"
     && "constraint" in cause && cause.constraint === "matches_idempotency_key_unique";
+}
+
+function totals(s: Summary) {
+  return s.playerStats.flatMap(({ playerId, kills, deaths, headshots, weaponStats }) => {
+    const rows = [{ weapon: "", kills, deaths, headshots }, ...(weaponStats ?? [])];
+    return rows.flatMap(row => ["", s.mapName].map(mapName => ({
+      ...row, playerId, mapName, games: 1,
+      wins: Number(s.winnerId === playerId), losses: Number(s.loserId === playerId),
+    })));
+  });
 }
 
 export async function commitMatchResult(key: string, s: Summary, log: FastifyBaseLogger) {
@@ -54,11 +64,23 @@ export async function commitMatchResult(key: string, s: Summary, log: FastifyBas
       const eloAfter = player.elo + (player === a ? rating.deltaA : rating.deltaB);
       const combat = s.playerStats[0].playerId === player.id ? s.playerStats[0] : s.playerStats[1];
       return {
-        ...combat, matchId: match.id, playedAt, eloBefore: player.elo, eloAfter,
+        playerId: player.id, kills: combat.kills, deaths: combat.deaths, headshots: combat.headshots,
+        matchId: match.id, playedAt, eloBefore: player.elo, eloAfter,
         eloDelta: eloAfter - player.elo,
       };
     });
     await tx.insert(playerMatchStats).values(changes);
+    await tx.insert(playerStats).values(totals(s)).onConflictDoUpdate({
+      target: [playerStats.playerId, playerStats.mapName, playerStats.weapon],
+      set: {
+        games: sql`${playerStats.games} + 1`,
+        wins: sql`${playerStats.wins} + excluded.wins`,
+        losses: sql`${playerStats.losses} + excluded.losses`,
+        kills: sql`${playerStats.kills} + excluded.kills`,
+        deaths: sql`${playerStats.deaths} + excluded.deaths`,
+        headshots: sql`${playerStats.headshots} + excluded.headshots`,
+      },
+    });
     for (const change of changes) {
       const player = change.playerId === a.id ? a : b;
       await tx.update(players).set({

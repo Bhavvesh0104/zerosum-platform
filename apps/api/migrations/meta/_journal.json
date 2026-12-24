@@ -15,6 +15,13 @@
       "when": 1798088614170,
       "tag": "0001_leaderboard_ties",
       "breakpoints": true
+    },
+    {
+      "idx": 2,
+      "version": "7",
+      "when": 1798135237577,
+      "tag": "0002_stage1",
+      "breakpoints": true
     }
   ]
 }

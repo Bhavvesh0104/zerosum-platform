@@ -5,6 +5,11 @@ import { Client } from "pg";
 const local = "postgresql://zerosum:zerosum@127.0.0.1:5432/zerosum";
 Object.assign(process.env, {
   NODE_ENV: "test",
+  OIDC_ISSUER: "https://test.example.com",
+  OIDC_AUDIENCE: "zerosum-eos",
+  OIDC_PRIVATE_KEY: "",
+  BREVO_API_KEY: "",
+  BREVO_SENDER_EMAIL: "",
   TRUST_PROXY_HOPS: "1",
   PROXY_SHARED_SECRET: randomBytes(32).toString("hex"),
   ENABLE_BENCHMARK_ROUTES: "false",
@@ -35,6 +40,6 @@ export async function reset() {
   if (pool.options.connectionString !== local + "_test" || redis.options.db !== 15) {
     throw new Error("Unexpected test stores");
   }
-  await pool.query("TRUNCATE player_match_stats, matches, refresh_tokens, players");
+  await pool.query("TRUNCATE player_stats, player_match_stats, matches, refresh_tokens, players");
   await redis.flushdb();
 }

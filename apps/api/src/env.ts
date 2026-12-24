@@ -2,6 +2,7 @@ import { z } from "zod";
 
 const postgres = z.url({ protocol: /^postgres(ql)?$/ }).refine(url => !!new URL(url).hostname);
 const secret = z.string().trim().min(32);
+const optional = (schema: z.ZodType<string>) => z.preprocess(value => value === "" ? undefined : value, schema.optional());
 const config = z.object({
   TRUST_PROXY_HOPS: z.coerce.number().int().min(0).max(5).default(0),
   PROXY_SHARED_SECRET: z.preprocess(value => value === "" ? undefined : value, secret.optional()),
@@ -15,6 +16,11 @@ const config = z.object({
   JWT_ACCESS_TTL_SEC: z.coerce.number().int().positive().max(86400).default(900),
   REFRESH_TTL_DAYS: z.coerce.number().int().positive().max(365).default(7),
   HMAC_SECRET: secret,
+  OIDC_ISSUER: optional(z.url({ protocol: /^https?$/ }).refine(v => URL.parse(v)?.origin === v && !v.includes("*"))),
+  OIDC_AUDIENCE: optional(z.string().regex(/^[\w.:-]{1,128}$/)),
+  OIDC_PRIVATE_KEY: optional(z.string().trim().min(1)),
+  BREVO_API_KEY: optional(z.string().trim().min(1)),
+  BREVO_SENDER_EMAIL: optional(z.email()),
   REPORT_FORFEIT_GRACE_MS: z.coerce.number().int().positive().max(299999).default(15000),
   QUEUE_HEARTBEAT_TTL_MS: z.coerce.number().int().positive().default(30000),
   ENABLE_BENCHMARK_ROUTES: z.enum(["true", "false"]).default("false").transform(v => v === "true"),
@@ -22,11 +28,22 @@ const config = z.object({
   COOKIE_SAME_SITE: z.enum(["strict", "lax", "none"]).default("lax"),
 });
 
-const parsed = config.safeParse(process.env);
-if (!parsed.success) {
-  throw new Error("Invalid environment variables: " + parsed.error.issues.map(i => i.path.join(".")).join(", "));
+export function parseEnv(input: NodeJS.ProcessEnv) {
+  const parsed = config.safeParse(input);
+  if (!parsed.success) {
+    throw new Error("Invalid environment variables: " + parsed.error.issues.map(i => i.path.join(".")).join(", "));
+  }
+  const values = parsed.data;
+  if (values.NODE_ENV !== "production") return values;
+  if (!values.OIDC_ISSUER?.startsWith("https://") || !values.OIDC_AUDIENCE || !values.OIDC_PRIVATE_KEY) {
+    throw new Error("Production requires HTTPS OIDC_ISSUER, OIDC_AUDIENCE and OIDC_PRIVATE_KEY");
+  }
+  if (!values.BREVO_API_KEY || !values.BREVO_SENDER_EMAIL) {
+    throw new Error("Production requires BREVO_API_KEY and BREVO_SENDER_EMAIL");
+  }
+  return values;
 }
-export const env = parsed.data;
+export const env = parseEnv(process.env);
 export const benchmarkEnabled = env.ENABLE_BENCHMARK_ROUTES && env.NODE_ENV !== "production";
 if (benchmarkEnabled) {
   const pg = new URL(env.DATABASE_URL);

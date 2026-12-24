@@ -2,10 +2,10 @@ import { and, desc, eq, sql } from "drizzle-orm";
 import type { FastifyInstance } from "fastify";
 import { z } from "zod";
 import { db } from "../../db/client.js";
-import { matches as m, playerMatchStats as s, players as p } from "../../db/schema.js";
+import { matches as m, playerMatchStats as s, players as p, playerStats as totals } from "../../db/schema.js";
 import { ApiError } from "../../middleware/errors.js";
 import { authenticate } from "../auth/tokens.js";
-import { rankFor, summary } from "../leaderboard/routes.js";
+import { breakdown, globalStats, rankFor, summary } from "../leaderboard/routes.js";
 
 const rating = z.object({
   model: z.literal("bo3-v2"),
@@ -40,11 +40,25 @@ function decode(value: string) {
 
 async function profile(id: string, self: boolean) {
   const [player] = await db.select({
-    ...summary, createdAt: p.createdAt, ...(self ? { email: p.email } : {}),
-  }).from(p).where(eq(p.id, id));
+    ...summary, createdAt: p.createdAt, ...(self ? { email: p.email, email2faEnabled: p.email2faEnabled } : {}),
+  }).from(p).leftJoin(totals, globalStats).where(eq(p.id, id));
   if (!player) throw new ApiError(404, "NOT_FOUND", "Player not found");
-  const games = player.wins + player.losses;
-  return { ...player, winRate: games ? player.wins / games : 0, rank: await rankFor(player) };
+  const [rank, rows] = await Promise.all([
+    rankFor(player),
+    db.select(breakdown).from(totals).where(eq(totals.playerId, id)).orderBy(totals.mapName, totals.weapon),
+  ]);
+  return {
+    ...player, rank,
+    byMap: rows.filter(r => r.mapName && !r.weapon).map(row => {
+      const { weapon: _weapon, ...stats } = row;
+      return stats;
+    }),
+    byWeapon: rows.filter(r => !r.mapName && r.weapon).map(row => {
+      const { mapName: _map, ...stats } = row;
+      return stats;
+    }),
+    byMapWeapon: rows.filter(r => r.mapName && r.weapon),
+  };
 }
 
 export function historyQuery(id: string, limit: number, after?: z.infer<typeof cursorSchema>) {

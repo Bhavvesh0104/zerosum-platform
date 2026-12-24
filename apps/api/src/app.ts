@@ -11,6 +11,8 @@ import { benchmarkEnabled, env } from "./env.js";
 import { closeRedis, redis } from "./lib/redis.js";
 import { registerErrors } from "./middleware/errors.js";
 import { authRoutes } from "./modules/auth/routes.js";
+import { discoveryRoutes } from "./modules/auth/oidc.js";
+import { defaultMailer, type Mailer } from "./modules/auth/mail.js";
 import { leaderboardRoutes } from "./modules/leaderboard/routes.js";
 import { playerRoutes } from "./modules/players/routes.js";
 import { configRoutes } from "./modules/config/ranked.js";
@@ -30,7 +32,7 @@ function resolveClientIp(req: FastifyRequest) {
   return isIP(ip) !== 0 ? ip : req.ip;
 }
 
-export function buildApp() {
+export function buildApp(mailer: Mailer = defaultMailer()) {
   const app = Fastify({
     trustProxy: env.TRUST_PROXY_HOPS > 0 ? (_address, hop) => hop < env.TRUST_PROXY_HOPS : false,
     bodyLimit: 16384,
@@ -46,6 +48,7 @@ export function buildApp() {
         'req.headers["x-zerosum-proxy-secret"]',
         'req.headers["x-zerosum-signature"]', "req.headers.authorization", "req.headers.cookie", 'res.headers["set-cookie"]',
         ...["password", "passwordHash", "token", "tokenHash", "refreshToken", "accessToken",
+          "newPassword", "code", "idToken", "OIDC_PRIVATE_KEY", "BREVO_API_KEY",
           "authorization", "cookie", "JWT_SECRET", "HMAC_SECRET", "PROXY_SHARED_SECRET", "DATABASE_URL", "DATABASE_DIRECT_URL", "REDIS_URL"]
           .flatMap(field => [field, "*." + field, "req.body." + field]),
       ],
@@ -75,7 +78,8 @@ export function buildApp() {
       db: dbOk ? "ok" : "error", redis: redisOk ? "ok" : "error",
     });
   });
-  app.register(authRoutes, { prefix: "/api/v1/auth" });
+  app.register(discoveryRoutes);
+  app.register(authRoutes, { prefix: "/api/v1/auth", mailer });
   app.register(playerRoutes, { prefix: "/api/v1" });
   app.register(leaderboardRoutes, { prefix: "/api/v1" });
   app.register(configRoutes, { prefix: "/api/v1" });

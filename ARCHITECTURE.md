@@ -11,12 +11,14 @@ erDiagram
     players ||--o{ matches : player_b
     players o|--o{ matches : wins
     players ||--o{ player_match_stats : records
+    players ||--o{ player_stats : aggregates
     matches ||--|{ player_match_stats : contains
     players {
         uuid id PK
         varchar username UK
         varchar email UK
         text password_hash
+        boolean email_2fa_enabled
         varchar eos_puid UK
         int elo_rating
         int wins
@@ -58,7 +60,26 @@ erDiagram
         int elo_delta
         timestamptz played_at
     }
+    player_stats {
+        uuid player_id PK,FK
+        varchar map_name PK
+        varchar weapon PK
+        int games
+        int wins
+        int losses
+        bigint kills
+        bigint deaths
+        bigint headshots
+    }
 ```
+
+## Identity and email
+
+The [UE contract](docs/ue5-api-contract.md) lists the routes and Epic registration fields. Only HS256 access JWTs authorize player APIs. POST `/api/v1/auth/oidc/token` and `/api/v1/auth/oidc/guest` issue five-minute RS256 EOS Connect ID tokens. EOS verifies them against `/.well-known/jwks.json`. Each guest gets a random subject with no database writes. Set `OIDC_ISSUER`, `OIDC_AUDIENCE` and a persistent secret `OIDC_PRIVATE_KEY` on Render. A key replacement changes the published kid and can interrupt outstanding logins while keys are cached.
+
+Password reset, 2FA changes and login verification share a ten-minute Valkey challenge. Each code has a purpose-bound HMAC and five attempts. Lua handles one-time consumption. A binding to the password hash and 2FA flag is rechecked under the player lock before issuing sessions or changing credentials. Reset revokes every refresh family in that transaction. Reset requests acknowledge before lookup and send asynchronously in-process. A restart can lose a pending delivery. Existing access JWTs expire normally.
+
+Production sends through [Brevo REST](https://developers.brevo.com/reference/send-transac-email) with secret `BREVO_API_KEY` and verified `BREVO_SENDER_EMAIL`. Valkey limits sends per address and caps the shared budget at 300 attempts per 24-hour window. Development and tests use a bounded in-memory inbox. Never log codes, tokens or private keys.
 
 ## Rules and ratings
 
@@ -122,6 +143,8 @@ The earlier player hosts. Only that player can publish a six-character uppercase
 
 ## Persistence and read paths
 
+Migration `0002_stage1` adds the disabled-by-default email flag and backfills global and map totals from relational history. Pause old match writers for migration and cutover so no legacy writes miss aggregation. Each settlement upserts `player_stats` in the same transaction. Empty map or weapon names denote totals. At most 20 rows per player cover the current pools. Only observed weapons accrue stats. Profiles read by player primary-key prefix. Standings use the scope and games index with a five-game floor, or five decisions for win-rate sorting. The unfiltered ELO ladder includes everyone. Filtered ELO uses global ratings. K/D and win rate use scoped counters without reading match JSON.
+
 Both routes use the same transaction. Check the key, lock both players in ascending UUID order, compute ELO, insert a match and two stats rows using one timestamp, then update both players. The unique key resolves concurrent retries. After a conflicting transaction rolls back, the API reads the winning row. For listen servers the ticket ID is the idempotency key. Participant retries can still find the committed record after the ticket expires.
 
 After commit, one pipelined `ZADD` updates both scores. Cache failure emits a warning and leaves the durable result intact. A populated cache can temporarily contain stale scores after a failed write. Empty or unavailable leaderboard reads fall back to PostgreSQL and trigger a rebuild. The public page reads `ZREVRANGE` and `ZCARD` together in one pipelined transaction. PostgreSQL fallback reads the count and rows from one repeatable-read snapshot. Registration rebuilds the ladder if its new member is the only entry after eviction. The page and individual rank queries use descending rating then descending UUID, matching reverse sorted-set order on ties. The history query uses the player ID and a descending timestamp/UUID cursor with microsecond precision.
@@ -155,7 +178,7 @@ These local measurements include HTTP handling, serialization and datastore roun
 
 ### Reproduce in PowerShell
 
-Use a working local `.env` with independent secrets. Start Compose and create the dedicated database once. Run the remaining commands in a fresh PowerShell session in the repository root. Only the benchmark seed replaces the four application tables in `zerosum_benchmark`. It also replaces the leaderboard in Valkey DB 14. Keep concurrent writers off these stores during the comparison.
+Use a working local `.env` with independent secrets. Start Compose and create the dedicated database once. Run the remaining commands in a fresh PowerShell session in the repository root. Only the benchmark seed replaces the five application tables in `zerosum_benchmark`. It also replaces the leaderboard in Valkey DB 14. Keep concurrent writers off these stores during the comparison.
 
 ```powershell
 docker compose up -d --wait postgres valkey

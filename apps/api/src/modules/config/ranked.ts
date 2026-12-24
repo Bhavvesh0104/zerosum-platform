@@ -25,6 +25,7 @@ const config = {
     AK103: weapon(600, 27, 23, 19, [28, 44], 1.4),
   },
 };
+export const weaponNames = Object.keys(config.weapons) as (keyof typeof config.weapons)[];
 const configVersion = createHash("sha256").update(JSON.stringify(config)).digest("hex");
 
 export async function configRoutes(app: FastifyInstance) {

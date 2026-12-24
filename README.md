@@ -20,7 +20,7 @@ Ranked matchmaking, match telemetry, and a live leaderboard for **ZeroSum**, a 1
 | Web & same-origin proxy | React 19, Vite, TanStack Query, Tailwind CSS on **Cloudflare Pages + Pages Functions** |
 | API | Node 24, TypeScript, Fastify 5, Drizzle ORM, Argon2id on **Render (Docker)** |
 | Datastores | **Neon** (PostgreSQL 16) · **Upstash** (TLS Redis / Valkey-compatible) |
-| Verification | GitHub Actions CI, 52 Vitest integration tests against real PostgreSQL 16 and Valkey 8 (zero DB/cache mocks) |
+| Verification | GitHub Actions CI, 67 Vitest tests including integration coverage against real PostgreSQL 16 and Valkey 8 (zero DB/cache mocks) |
 
 ## Local measurements
 
@@ -69,6 +69,7 @@ Integration tests isolate writes to `zerosum_test` and Valkey DB 15.
 | --- | --- |
 | Neon | Supply the pooled PostgreSQL URL as `DATABASE_URL` and the direct URL as `DATABASE_DIRECT_URL` for migrations. Run `pnpm db:migrate` against the target environment before starting the API. |
 | Upstash | Supply the TLS Redis connection string as `REDIS_URL` (`rediss://`). |
+| EOS and email on Render | Set `OIDC_ISSUER` to the HTTPS API origin, `OIDC_AUDIENCE=zerosum-eos`, secret `OIDC_PRIVATE_KEY` to a persistent RSA PEM, secret `BREVO_API_KEY` and verified `BREVO_SENDER_EMAIL`. See [.env.example](.env.example) and [Epic setup](docs/ue5-api-contract.md#eos-connect-identity). Pause legacy match writes through the Stage 1 migration and API cutover. |
 | Render | Build from repository root using `apps/api/Dockerfile`. Set datastore URLs, independent 32+ char `JWT_SECRET`, `HMAC_SECRET`, and `PROXY_SHARED_SECRET`, plus `NODE_ENV=production`, `HOST=0.0.0.0`, `COOKIE_SAME_SITE=lax`, `TRUST_PROXY_HOPS=1`, and `CORS_ORIGIN` set to the exact HTTPS Pages origin (no trailing slash). Use Render's injected `PORT`. |
 | Cloudflare Pages | Set root directory to `apps/web`, build command to `pnpm build`, output directory to `dist`, and include sibling `functions/`. Set runtime variable `API_ORIGIN` to the Render origin (no path), runtime secret `PROXY_SHARED_SECRET` matching Render, and build-time `VITE_PRIVACY_CONTACT_EMAIL` for `/privacy`. Leave `VITE_API_BASE_URL` unset. |
 

@@ -73,7 +73,7 @@ export async function seed(benchmark: boolean) {
   try {
     await client.query("BEGIN");
     if (benchmark) {
-      await client.query("TRUNCATE player_match_stats, matches, refresh_tokens, players");
+      await client.query("TRUNCATE player_stats, player_match_stats, matches, refresh_tokens, players");
     } else {
       const existing = await client.query("SELECT 1 FROM players LIMIT 1");
       if (existing.rowCount) throw new Error("Dev seed requires an empty local database");
@@ -84,6 +84,14 @@ export async function seed(benchmark: boolean) {
     await client.query("CREATE TEMP TABLE standings (id uuid PRIMARY KEY, elo int, wins int, losses int) ON COMMIT DROP");
     await copyRows(client, "standings", chunks(roster.map(p => [p.id, p.elo, p.wins, p.losses])));
     await client.query("UPDATE players p SET elo_rating=s.elo,wins=s.wins,losses=s.losses FROM standings s WHERE p.id=s.id");
+    await client.query(`
+      INSERT INTO player_stats (player_id, map_name, weapon, games, wins, losses, kills, deaths, headshots)
+      SELECT s.player_id, coalesce(m.map_name, ''), '', count(*),
+             count(*) FILTER (WHERE m.winner_id = s.player_id),
+             count(*) FILTER (WHERE m.winner_id <> s.player_id),
+             sum(s.kills), sum(s.deaths), sum(s.headshots)
+      FROM player_match_stats s JOIN matches m ON m.id = s.match_id
+      GROUP BY s.player_id, ROLLUP (m.map_name);`);
     await client.query("COMMIT");
     await client.query("ANALYZE players, matches, player_match_stats");
     console.log((await client.query(`SELECT (SELECT count(*) FROM players) AS players,

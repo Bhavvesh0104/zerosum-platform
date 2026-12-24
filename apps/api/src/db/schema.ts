@@ -1,5 +1,5 @@
 import { sql } from "drizzle-orm";
-import { check, index, integer, jsonb, pgTable, primaryKey, text, timestamp, uuid, varchar } from "drizzle-orm/pg-core";
+import { bigint, boolean, check, index, integer, jsonb, pgTable, primaryKey, text, timestamp, uuid, varchar } from "drizzle-orm/pg-core";
 
 const time = (name: string) => timestamp(name, { withTimezone: true });
 const id = () => uuid("id").defaultRandom().primaryKey();
@@ -9,12 +9,29 @@ export const players = pgTable("players", {
   username: varchar("username", { length: 32 }).notNull().unique(),
   email: varchar("email", { length: 255 }).notNull().unique(),
   passwordHash: text("password_hash").notNull(),
+  email2faEnabled: boolean("email_2fa_enabled").notNull().default(false),
   eosPuid: varchar("eos_puid", { length: 64 }).unique(),
   eloRating: integer("elo_rating").notNull().default(1000),
   wins: integer("wins").notNull().default(0),
   losses: integer("losses").notNull().default(0),
   createdAt: time("created_at").notNull().defaultNow(),
 }, t => [index("players_elo_rank_idx").on(t.eloRating.desc(), t.id.desc())]);
+
+// Empty dimensions denote totals. At most (3 + 1) * (4 + 1) rows per player.
+export const playerStats = pgTable("player_stats", {
+  playerId: uuid("player_id").notNull().references(() => players.id, { onDelete: "cascade" }),
+  mapName: varchar("map_name", { length: 64 }).notNull(),
+  weapon: varchar("weapon", { length: 16 }).notNull(),
+  games: integer("games").notNull(),
+  wins: integer("wins").notNull(),
+  losses: integer("losses").notNull(),
+  kills: bigint("kills", { mode: "number" }).notNull(),
+  deaths: bigint("deaths", { mode: "number" }).notNull(),
+  headshots: bigint("headshots", { mode: "number" }).notNull(),
+}, t => [
+  primaryKey({ columns: [t.playerId, t.mapName, t.weapon] }),
+  index("player_stats_scope_idx").on(t.mapName, t.weapon, t.games),
+]);
 
 export const refreshTokens = pgTable("refresh_tokens", {
   id: id(),

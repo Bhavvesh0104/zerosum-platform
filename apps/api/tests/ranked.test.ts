@@ -1,10 +1,11 @@
 import { reset } from "./setup.js";
 import { createHash, createHmac, randomUUID } from "node:crypto";
+import { readFile } from "node:fs/promises";
 import { eq } from "drizzle-orm";
 import { afterAll, beforeEach, expect, test } from "vitest";
 import { buildApp } from "../src/app.js";
 import { db, pool } from "../src/db/client.js";
-import { matches, players, playerMatchStats } from "../src/db/schema.js";
+import { matches, players, playerMatchStats, playerStats } from "../src/db/schema.js";
 import { env } from "../src/env.js";
 import { leaderboardKey, rebuildLeaderboardFromDb, redis } from "../src/lib/redis.js";
 import { issue } from "../src/modules/auth/tokens.js";
@@ -358,4 +359,136 @@ test("equal ELO has identical ZREVRANK, page and SQL fallback ranks", async () =
   await redis.del(leaderboardKey);
   expect((await app.inject(url)).json()).toEqual(cached);
   await rebuildLeaderboardFromDb();
+});
+
+const split = [
+  { weapon: "MP7", kills: 1, deaths: 3, headshots: 1 },
+  { weapon: "M4A1", kills: 9, deaths: 0, headshots: 3 },
+];
+function withWeapons(body: ReturnType<typeof summary>) {
+  return { ...body, playerStats: [
+    { ...body.playerStats[0]!, weaponStats: split },
+    { ...body.playerStats[1]!, weaponStats: [
+      { weapon: "MP7", kills: 3, deaths: 1, headshots: 1 },
+      { weapon: "MP5", kills: 0, deaths: 9, headshots: 0 },
+    ] },
+  ] };
+}
+
+test("both ingestion paths reject malformed or unreconciled weapon breakdowns before settlement", async () => {
+  const { body, report, host } = await pair();
+  const [first, second] = split;
+  for (const weaponStats of [
+    [], [{ ...first, weapon: "Unknown" }, second], [first, { ...second, weapon: "MP7" }],
+    [{ ...first, kills: 2 }, second], [{ ...first, deaths: 2 }, second], [first, { ...second, headshots: 1 }],
+    [{ ...first, headshots: 2 }, { ...second, headshots: 2 }],
+    [...split, { weapon: "AK103", kills: 0, deaths: 0, headshots: 0 }],
+  ]) {
+    const bad = { ...body, playerStats: [{ ...body.playerStats[0], weaponStats }, body.playerStats[1]] };
+    expect((await report(host, bad)).statusCode).toBe(400);
+    expect((await dedicated(JSON.stringify(bad))).statusCode).toBe(400);
+  }
+  expect(await db.$count(playerStats)).toBe(0);
+  expect(await db.$count(matches)).toBe(0);
+});
+
+test("host weapon totals settle once, and legacy reports only advance global and map counters", async () => {
+  const { body, report, host, client } = await pair();
+  expect((await report(host, withWeapons(body))).statusCode).toBe(202);
+  expect(await db.$count(playerStats)).toBe(0);
+  expect((await report(client)).statusCode).toBe(201);
+  expect((await report(host)).statusCode).toBe(200);
+  expect((await dedicated(JSON.stringify(body))).statusCode).toBe(201);
+  const profile = (await app.inject("/api/v1/players/" + host.id)).json();
+  expect(profile).toMatchObject({
+    wins: 2, kd: 10 / 3, winRate: 1,
+    byMap: [{ mapName: body.mapName, games: 2, wins: 2, losses: 0, kills: 20, deaths: 6, headshots: 8 }],
+    byWeapon: [{ weapon: "M4A1", games: 1, kd: 9, wins: 1 }, { weapon: "MP7", games: 1, kd: 1 / 3 }],
+    byMapWeapon: [{ mapName: body.mapName, weapon: "M4A1", games: 1, headshots: 3 },
+      { mapName: body.mapName, weapon: "MP7", games: 1, deaths: 3 }],
+  });
+  expect(await db.$count(playerStats)).toBe(12);
+});
+
+const board = async (query: string, viewer?: Player) =>
+  (await app.inject({ url: "/api/v1/leaderboard?" + query, headers: viewer?.headers })).json();
+
+test("scoped standings enforce sample size, rank off-page players and use the selected combat totals", async () => {
+  const a = await player(), b = await player(), c = await player();
+  await rebuildLeaderboardFromDb();
+  const data = JSON.stringify(withWeapons(summary(a, b)));
+  const headers = signed(data);
+  const retries = await Promise.all([dedicated(data, headers), dedicated(data, headers)]);
+  expect(retries.map(r => r.statusCode).toSorted()).toEqual([200, 201]);
+  for (const filter of ["map=L_Eden", "weapon=MP7", "sort=winRate", "sort=kd"]) {
+    expect(await board(filter, a)).toEqual({ items: [], totalPlayers: 0, currentPlayer: null });
+  }
+  for (let i = 0; i < 4; i++) expect((await dedicated(data)).statusCode).toBe(201);
+  expect(await board("sort=elo&limit=1")).toMatchObject({
+    totalPlayers: 3, items: [{ id: a.id, kd: 10 / 3, winRate: 1, wins: 5 }],
+  });
+  expect(await board("map=L_Eden&limit=1", b)).toMatchObject({
+    totalPlayers: 2, items: [{ id: a.id, games: 5 }], currentPlayer: { id: b.id, rank: 2 },
+  });
+  expect(await board("sort=kd&limit=1", c)).toMatchObject({ items: [{ id: a.id }], currentPlayer: null });
+  expect(await board("sort=kd&weapon=MP7&map=L_Eden&limit=1", a)).toMatchObject({
+    totalPlayers: 2, items: [{ id: b.id, rank: 1, kd: 3, winRate: 0 }],
+    currentPlayer: { id: a.id, rank: 2, kd: 1 / 3, winRate: 1 },
+  });
+  expect(await board("sort=winRate&weapon=MP7&offset=1", a)).toMatchObject({
+    totalPlayers: 2, items: [{ id: b.id, rank: 2, winRate: 0 }], currentPlayer: { id: a.id, rank: 1 },
+  });
+  expect(await board("sort=kd&weapon=M4A1")).toMatchObject({ totalPlayers: 1, items: [{ id: a.id, kd: 45 }] });
+  expect(await board("weapon=MP7&map=L_Nexus")).toEqual({ totalPlayers: 0, items: [] });
+  expect(await board("sort=winRate&offset=2")).toEqual({ totalPlayers: 2, items: [] });
+  for (const invalid of ["sort=wins", "weapon=AK", "map=Depot"]) {
+    expect((await app.inject("/api/v1/leaderboard?" + invalid)).statusCode).toBe(400);
+  }
+  const cached = await board("");
+  await redis.del(leaderboardKey);
+  expect(await board("")).toEqual(cached);
+  await rebuildLeaderboardFromDb();
+});
+
+test("draws count toward K/D but never qualify an account for win rate on their own", async () => {
+  const a = await player(), b = await player();
+  const body = JSON.stringify({ ...summary(a, b), result: "draw", winnerId: null, loserId: null, winnerScore: 0 });
+  for (let i = 0; i < 5; i++) expect((await dedicated(body)).statusCode).toBe(201);
+  expect((await app.inject("/api/v1/leaderboard?sort=winRate")).json()).toEqual({ items: [], totalPlayers: 0 });
+  expect((await app.inject("/api/v1/leaderboard?sort=kd")).json()).toMatchObject({
+    totalPlayers: 2, items: [{ id: a.id, kd: 10 / 3, winRate: 0 }, { id: b.id, kd: 0.3, winRate: 0 }],
+  });
+});
+
+test("an aggregate write failure rolls back the match, history and ratings together", async () => {
+  const a = await player(), b = await player();
+  await rebuildLeaderboardFromDb();
+  // A real PostgreSQL integer overflow on the final weapon scope forces an abort.
+  await db.insert(playerStats).values({
+    playerId: b.id, mapName: "L_Eden", weapon: "MP5", games: 2147483647,
+    wins: 0, losses: 0, kills: 0, deaths: 0, headshots: 0,
+  });
+  const result = await dedicated(JSON.stringify(withWeapons(summary(a, b))));
+  expect(result.statusCode).toBe(500);
+  expect(await db.$count(matches)).toBe(0);
+  expect(await db.$count(playerMatchStats)).toBe(0);
+  expect(await db.$count(playerStats)).toBe(1);
+  expect((await record(a)).eloRating).toBe(1000);
+  expect(await redis.zscore(leaderboardKey, a.id)).toBe("1000");
+});
+
+const allStats = () => db.select().from(playerStats).orderBy(playerStats.playerId, playerStats.mapName);
+
+test("migration backfill reproduces pre-weapon global and map stats including draws", async () => {
+  const a = await player(), b = await player();
+  await rebuildLeaderboardFromDb();
+  for (const body of [summary(a, b), summary(b, a), {
+    ...summary(a, b, "L_Nexus"), winnerScore: 0, result: "draw", winnerId: null, loserId: null,
+  }]) expect((await dedicated(JSON.stringify(body))).statusCode).toBe(201);
+  const expected = await allStats();
+  expect(expected).toHaveLength(6);
+  await db.delete(playerStats);
+  const migration = await readFile(new URL("../migrations/0002_stage1.sql", import.meta.url), "utf8");
+  await pool.query(migration.split("--> statement-breakpoint").at(-1)!);
+  expect(await allStats()).toEqual(expected);
 });
