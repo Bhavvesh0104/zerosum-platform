@@ -7,6 +7,10 @@
     "node": ">=24.0.0"
   },
   "scripts": {
+    "benchmark:run": "pnpm --filter @zerosum/api run benchmark:run",
+    "seed:dev": "pnpm --filter @zerosum/api run seed:dev",
+    "seed:benchmark": "pnpm --filter @zerosum/api run seed:benchmark",
+    "benchmark:explain": "pnpm --filter @zerosum/api run benchmark:explain",
     "dev": "pnpm --filter @zerosum/api dev",
     "build": "pnpm --filter @zerosum/api build",
     "typecheck": "pnpm --filter @zerosum/api typecheck",

@@ -3,11 +3,15 @@
   "private": true,
   "type": "module",
   "scripts": {
+    "seed:dev": "node --env-file-if-exists=../../.env --import tsx ../../scripts/seed-dev.ts",
+    "seed:benchmark": "node --env-file-if-exists=../../.env --import tsx ../../scripts/seed-benchmark.ts",
+    "benchmark:explain": "node --env-file-if-exists=../../.env --import tsx ../../scripts/benchmark-explain.ts",
+    "benchmark:run": "node --env-file-if-exists=../../.env --import tsx ../../scripts/benchmark-run.ts",
     "dev": "node --env-file-if-exists=../../.env --watch --import tsx src/server.ts",
     "build": "tsc -p tsconfig.build.json",
     "typecheck": "tsc --noEmit",
-    "lint": "oxlint --deny-warnings src tests drizzle.config.ts",
-    "test": "vitest run",
+    "lint": "cd ../.. && oxlint --deny-warnings apps/api/src apps/api/tests apps/api/tools scripts load-tests apps/api/drizzle.config.ts",
+    "test": "vitest run --no-file-parallelism",
     "db:generate": "drizzle-kit generate",
     "db:migrate": "node --env-file-if-exists=../../.env --import tsx src/db/migrate.ts"
   },
@@ -27,8 +31,10 @@
   "devDependencies": {
     "@types/node": "^24",
     "@types/pg": "^8",
+    "@types/pg-copy-streams": "^1.2.5",
     "drizzle-kit": "^0.31.0",
     "oxlint": "^1",
+    "pg-copy-streams": "^7.0.0",
     "tsx": "^4",
     "typescript": "^5.9",
     "vitest": "^4"

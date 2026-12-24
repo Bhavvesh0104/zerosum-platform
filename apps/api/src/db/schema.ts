@@ -14,7 +14,7 @@ export const players = pgTable("players", {
   wins: integer("wins").notNull().default(0),
   losses: integer("losses").notNull().default(0),
   createdAt: time("created_at").notNull().defaultNow(),
-}, t => [index("players_elo_rank_idx").on(t.eloRating.desc(), t.id.asc())]);
+}, t => [index("players_elo_rank_idx").on(t.eloRating.desc(), t.id.desc())]);
 
 export const refreshTokens = pgTable("refresh_tokens", {
   id: id(),

@@ -5,6 +5,9 @@ import { Client } from "pg";
 const local = "postgresql://zerosum:zerosum@127.0.0.1:5432/zerosum";
 Object.assign(process.env, {
   NODE_ENV: "test",
+  ENABLE_BENCHMARK_ROUTES: "false",
+  REPORT_FORFEIT_GRACE_MS: "100",
+  QUEUE_HEARTBEAT_TTL_MS: "30000",
   DATABASE_URL: local + "_test",
   DATABASE_DIRECT_URL: "",
   REDIS_URL: "redis://127.0.0.1:6379/15",
@@ -23,3 +26,13 @@ try {
   await admin.end();
 }
 await import("../src/db/migrate.js");
+
+export async function reset() {
+  const { pool } = await import("../src/db/client.js");
+  const { redis } = await import("../src/lib/redis.js");
+  if (pool.options.connectionString !== local + "_test" || redis.options.db !== 15) {
+    throw new Error("Unexpected test stores");
+  }
+  await pool.query("TRUNCATE player_match_stats, matches, refresh_tokens, players");
+  await redis.flushdb();
+}

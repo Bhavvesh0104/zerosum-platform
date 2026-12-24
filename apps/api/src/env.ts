@@ -13,6 +13,9 @@ const config = z.object({
   JWT_ACCESS_TTL_SEC: z.coerce.number().int().positive().max(86400).default(900),
   REFRESH_TTL_DAYS: z.coerce.number().int().positive().max(365).default(7),
   HMAC_SECRET: secret,
+  REPORT_FORFEIT_GRACE_MS: z.coerce.number().int().positive().max(299999).default(15000),
+  QUEUE_HEARTBEAT_TTL_MS: z.coerce.number().int().positive().default(30000),
+  ENABLE_BENCHMARK_ROUTES: z.enum(["true", "false"]).default("false").transform(v => v === "true"),
   CORS_ORIGIN: z.url({ protocol: /^https?$/ }).refine(url => new URL(url).origin === url && !url.includes("*")),
   COOKIE_SAME_SITE: z.enum(["strict", "lax", "none"]).default("lax"),
 });
@@ -22,3 +25,11 @@ if (!parsed.success) {
   throw new Error("Invalid environment variables: " + parsed.error.issues.map(i => i.path.join(".")).join(", "));
 }
 export const env = parsed.data;
+export const benchmarkEnabled = env.ENABLE_BENCHMARK_ROUTES && env.NODE_ENV !== "production";
+if (benchmarkEnabled) {
+  const pg = new URL(env.DATABASE_URL);
+  const cache = new URL(env.REDIS_URL);
+  if (!["localhost", "127.0.0.1", "postgres"].includes(pg.hostname) || pg.pathname !== "/zerosum_benchmark"
+    || !["localhost", "127.0.0.1", "valkey"].includes(cache.hostname) || cache.pathname !== "/14"
+    || pg.search || cache.search) throw new Error("Benchmark routes require isolated local stores");
+}

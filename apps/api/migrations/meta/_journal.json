@@ -8,6 +8,13 @@
       "when": 1798086205915,
       "tag": "0000_core",
       "breakpoints": true
+    },
+    {
+      "idx": 1,
+      "version": "7",
+      "when": 1798088614170,
+      "tag": "0001_leaderboard_ties",
+      "breakpoints": true
     }
   ]
 }

@@ -1,0 +1,332 @@
+import { reset } from "./setup.js";
+import { createHash, createHmac, randomUUID } from "node:crypto";
+import { eq } from "drizzle-orm";
+import { afterAll, beforeEach, expect, test } from "vitest";
+import { buildApp } from "../src/app.js";
+import { db, pool } from "../src/db/client.js";
+import { matches, players, playerMatchStats } from "../src/db/schema.js";
+import { env } from "../src/env.js";
+import { leaderboardKey, rebuildLeaderboardFromDb, redis } from "../src/lib/redis.js";
+import { issue } from "../src/modules/auth/tokens.js";
+import { mapPool, rules } from "../src/modules/config/ranked.js";
+
+const app = buildApp();
+beforeEach(reset);
+afterAll(async () => {
+  try { await reset(); } finally { await app.close(); }
+});
+
+async function player(eloRating = 1000) {
+  const username = randomUUID().slice(0, 12);
+  const [p] = await db.insert(players).values({
+    username, email: username + "@example.invalid", passwordHash: "unused", eloRating,
+  }).returning();
+  if (!p) throw new Error("Missing fixture");
+  const { accessToken } = await issue(db, p);
+  return { id: p.id, headers: { authorization: "Bearer " + accessToken } };
+}
+type Player = Awaited<ReturnType<typeof player>>;
+const summary = (a: Player, b: Player, mapName = "L_Eden") => ({
+  result: "win", winnerId: a.id, loserId: b.id, winnerScore: 2, loserScore: 0,
+  mapName, durationSec: 240, aborted: false,
+  playerStats: [
+    { playerId: a.id, kills: 10, deaths: 3, headshots: 4 },
+    { playerId: b.id, kills: 3, deaths: 10, headshots: 1 },
+  ],
+});
+function signed(body: string, secret = env.HMAC_SECRET, timestamp = String(Math.floor(Date.now()/1000))) {
+  return {
+    "content-type": "application/json", "idempotency-key": randomUUID(),
+    "x-zerosum-timestamp": timestamp,
+    "x-zerosum-signature": createHmac("sha256", secret).update(timestamp + "." + body).digest("hex"),
+  };
+}
+const dedicated = (payload: string, headers: Record<string, string | undefined> = signed(payload)) =>
+  app.inject({ method: "POST", url: "/api/v1/matches", payload,
+    headers: Object.fromEntries(Object.entries(headers).filter(([, value]) => value !== undefined)),
+  });
+const record = async (p: Player) => (await db.select().from(players).where(eq(players.id, p.id)))[0]!;
+const ranked = (p: Player, path: string, method: "POST" | "GET" | "DELETE", payload?: object) =>
+  app.inject({ method, url: "/api/v1/ranked/" + path, headers: p.headers, payload });
+const join = (p: Player) => ranked(p, "queue", "POST");
+const poll = (p: Player) => ranked(p, "status", "GET");
+type State = { matchId: string; status: string; mapName: string; opponent: { id: string } };
+async function pair() {
+  const host = await player();
+  const client = await player();
+  expect((await join(host)).json()).toEqual({ status: "queued", waitSec: 0 });
+  const { matchId, mapName } = (await join(client)).json<State>();
+  const body = summary(host, client, mapName);
+  const report = (p: Player, payload: object = body) => app.inject({
+    method: "POST", url: "/api/v1/matches/" + matchId + "/report", headers: p.headers, payload,
+  });
+  return { host, client, matchId, body, report };
+}
+
+test("public config hash and disabled benchmark route", async () => {
+  const res = await app.inject("/api/v1/config/ranked");
+  const { configVersion, ...config } = res.json<Record<string, unknown>>();
+  expect(res.headers["cache-control"]).toContain("public");
+  expect(configVersion).toBe(createHash("sha256").update(JSON.stringify(config)).digest("hex"));
+  expect(config).toMatchObject({ rules: { rating: rules.rating } });
+  expect(config).toMatchObject({ mapPool, rules: { roundsToWin: 2, maxRounds: 3, timeLimitSec: 300, killLimit: 5 },
+    weapons: { MP7: { rpm: 950 }, MP5: { rpm: 800 }, M4A1: { rpm: 810 }, AK103: { rpm: 600 } } });
+  expect((await app.inject("/api/v1/benchmark/leaderboard")).statusCode).toBe(404);
+});
+
+test("ten concurrent signed retries produce a single committed match and rating change", async () => {
+  const a = await player(), b = await player();
+  const body = JSON.stringify(summary(a, b), null, 2);
+  const headers = signed(body);
+  const results = await Promise.all(Array.from({ length: 10 }, () => dedicated(body, headers)));
+  expect(results.map(r => r.statusCode).toSorted()).toEqual([...Array(9).fill(200), 201]);
+  expect(new Set(results.map(r => r.body)).size).toBe(1);
+  expect(await db.$count(matches)).toBe(1);
+  expect(await db.$count(playerMatchStats)).toBe(2);
+  expect(await record(a)).toMatchObject({ eloRating: 1016, wins: 1, losses: 0 });
+  expect(await record(b)).toMatchObject({ eloRating: 984, wins: 0, losses: 1 });
+  expect(await redis.zmscore(leaderboardKey, a.id, b.id)).toEqual(["1016", "984"]);
+});
+
+const deadlocks = async () => (await pool.query<{ deadlocks: string }>(
+  "SELECT deadlocks FROM pg_stat_database WHERE datname=current_database()")).rows[0]!.deadlocks;
+
+test("a 2-1 ranked win awards a smaller change than a sweep and invalid rounds cannot commit", async () => {
+  const a = await player(), b = await player();
+  const body = { ...summary(a,b), loserScore: 1 };
+  for (const scores of [{ winnerScore: 1 }, { winnerScore: 3 }, { loserScore: 2 }]) {
+    expect((await dedicated(JSON.stringify({ ...body, ...scores }))).statusCode).toBe(400);
+  }
+  expect((await dedicated(JSON.stringify(body))).statusCode).toBe(201);
+  expect(await record(a)).toMatchObject({ eloRating: 1012, wins: 1 });
+  expect(await record(b)).toMatchObject({ eloRating: 988, losses: 1 });
+});
+
+test("opposing matches lock in UUID order with no deadlocks", async () => {
+  const before = await deadlocks();
+  const a = await player(), b = await player();
+  const responses = await Promise.all([summary(a,b), summary(b,a)].map(s => dedicated(JSON.stringify(s))));
+  expect(responses.map(r => r.statusCode)).toEqual([201, 201]);
+  expect(await deadlocks()).toBe(before);
+  const rows = await db.select().from(players);
+  expect(rows.map(p => p.eloRating).toSorted((x,y) => x-y)).toEqual([998, 1002]);
+  for (const row of rows) expect(row).toMatchObject({ wins: 1, losses: 1 });
+  expect(await db.$count(playerMatchStats)).toBe(4);
+});
+
+test("raw HMAC rejects player credentials, malformed signatures, tampering and clock skew", async () => {
+  const a = await player();
+  const body = JSON.stringify(summary(a, await player()));
+  const headers = signed(body);
+  for (const bad of [
+    { ...headers, "x-zerosum-signature": undefined }, { ...headers, "x-zerosum-signature": "bad" },
+    { ...headers, "x-zerosum-timestamp": undefined }, { ...headers, ...a.headers }, signed(body + " "),
+    signed(body, "wrong"), signed(body, env.HMAC_SECRET, "abc"),
+    ...[-301, 305].map(n => signed(body, env.HMAC_SECRET, String(Math.floor(Date.now()/1000) + n))),
+  ]) expect((await dedicated(body, bad)).statusCode).toBe(401);
+  for (const key of [undefined, "", "x".repeat(129)]) {
+    expect((await dedicated(body, { ...headers, "idempotency-key": key })).statusCode).toBe(400);
+  }
+  expect(await db.$count(matches)).toBe(0);
+});
+
+test("both ingestion paths reject impossible combat, maps, participants and times", async () => {
+  const { host, report, body } = await pair();
+  const [a,b] = body.playerStats;
+  for (const invalid of [
+    { mapName: "Depot" }, { durationSec: 4 }, { durationSec: 3601 }, { durationSec: 0, result: "forfeit" },
+    { playerStats: [a, { ...b, headshots: 4 }] }, { playerStats: [{ ...a, kills: 101 }, b] },
+    { playerStats: [a, { ...b, deaths: -1 }] }, { playerStats: [a,a] }, { winnerId: randomUUID() },
+  ]) {
+    const payload = { ...body, ...invalid };
+    expect((await dedicated(JSON.stringify(payload))).statusCode).toBe(400);
+    expect((await report(host, payload)).statusCode).toBe(400);
+  }
+  expect(await db.$count(matches)).toBe(0);
+});
+
+test("draws adjust unequal ratings without wins and short forfeits honor the floor", async () => {
+  const a = await player(1200), b = await player(1000);
+  const draw = { ...summary(a,b), winnerId: null, loserId: null, result: "draw", winnerScore: 1, loserScore: 1 };
+  expect((await dedicated(JSON.stringify(draw))).statusCode).toBe(201);
+  expect(await record(a)).toMatchObject({ wins: 0, losses: 0, eloRating: 1192 });
+  expect(await record(b)).toMatchObject({ wins: 0, losses: 0, eloRating: 1008 });
+  const c = await player(100), d = await player(100);
+  expect((await dedicated(JSON.stringify({ ...summary(c,d), result: "forfeit", durationSec: 1 }))).statusCode).toBe(201);
+  expect(await record(d)).toMatchObject({ losses: 1, eloRating: 100 });
+});
+
+test("four racing joins yield two disjoint tickets, stable through retries and queue deletion", async () => {
+  const group = await Promise.all(Array.from({ length: 4 }, () => player()));
+  const joins = await Promise.all(group.map(join));
+  expect(joins.map(r => r.statusCode)).toEqual([200,200,200,200]);
+  const states = await Promise.all(group.map(async p => (await poll(p)).json<State>()));
+  expect(new Set(states.map(s => s.matchId)).size).toBe(2);
+  expect(new Set(states.map(s => s.opponent.id))).toEqual(new Set(group.map(p => p.id)));
+  for (const [i, state] of states.entries()) {
+    const peer = states[group.findIndex(p => p.id === state.opponent.id)]!;
+    expect(peer.matchId).toBe(state.matchId);
+    expect(peer.status).not.toBe(state.status);
+    expect(peer.opponent.id).toBe(group[i]!.id);
+    expect((await join(group[i]!)).json()).toEqual(state);
+    expect((await ranked(group[i]!, "queue", "DELETE")).statusCode).toBe(204);
+    expect((await poll(group[i]!)).json()).toEqual(state);
+  }
+  expect(await redis.zcard("queue:ranked")).toBe(0);
+  expect(await redis.hlen("queue:ranked:meta")).toBe(0);
+});
+
+async function age(p: Player, ageMs: number, stale = false) {
+  const key = "queue:ranked:meta";
+  const info = JSON.parse((await redis.hget(key, p.id))!);
+  info.joinedAtMs -= ageMs;
+  if (stale) info.lastSeenMs -= ageMs;
+  await redis.hset(key, p.id, JSON.stringify(info));
+}
+
+test("widening on heartbeat, earlier host, validated EOS handoff and host authorization", async () => {
+  const host = await player(), client = await player(1220);
+  await join(host);
+  expect((await join(client)).json()).toMatchObject({ status: "queued" });
+  await age(host, 11000);
+  const state = (await poll(host)).json<State>();
+  expect(state).toMatchObject({ status: "matched_host", opponent: { id: client.id }, rules });
+  const session = { matchId: state.matchId, eosJoinCode: "AB1CD2" };
+  expect((await ranked(client, "session", "POST", session)).statusCode).toBe(403);
+  expect((await ranked(host, "session", "POST", { ...session, eosJoinCode: "abc12!" })).statusCode).toBe(400);
+  expect((await ranked(host, "session", "POST", session)).statusCode).toBe(200);
+  const keys = ["match:ticket:" + state.matchId, "player:active_match:" + host.id, "player:active_match:" + client.id];
+  for (const key of keys) await redis.expire(key, 30);
+  expect((await poll(client)).json()).toMatchObject({ ...session, status: "ready" });
+  for (const key of keys) expect(await redis.ttl(key)).toBeGreaterThan(590);
+});
+
+test("stale candidates are evicted and queue cancellation clears both structures", async () => {
+  expect((await app.inject("/api/v1/ranked/status")).statusCode).toBe(401);
+  const a = await player(), b = await player();
+  await join(a);
+  await age(a, 31000, true);
+  expect((await join(b)).json()).toMatchObject({ status: "queued" });
+  expect((await poll(a)).json()).toMatchObject({ status: "idle" });
+  await ranked(b, "queue", "DELETE");
+  expect(await redis.zcard("queue:ranked")).toBe(0);
+  expect(await redis.hlen("queue:ranked:meta")).toBe(0);
+});
+
+test("only participants report, host stats win, and committed retries survive ticket expiry", async () => {
+  const { host, client, matchId, body, report } = await pair();
+  const outsider = await player();
+  expect((await report(outsider)).statusCode).toBe(403);
+  const first = await report(client, { ...body, playerStats: body.playerStats.map(p => ({ ...p, kills: 6 })) });
+  expect(first.statusCode).toBe(202);
+  expect(first.json()).toEqual({ status: "awaiting_peer", graceWindowMs: 100 });
+  expect(await redis.ttl("match:report:" + matchId)).toBeGreaterThan(295);
+  const outcomes = await Promise.all([report(host), report(host)]);
+  expect(outcomes.map(r => r.statusCode).toSorted()).toEqual([200, 201]);
+  expect((await db.select().from(playerMatchStats).where(eq(playerMatchStats.playerId, host.id)))[0])
+    .toMatchObject({ kills: 10, eloDelta: 16 });
+  expect((await db.select().from(matches))[0]?.metadata).toMatchObject({
+    eloBreakdown: { effectiveK: 32, transferA: 16, burned: 0 },
+  });
+  expect((await record(host)).eloRating + (await record(client)).eloRating).toBe(2000);
+  expect(JSON.parse((await redis.get("match:ticket:" + matchId))!).status).toBe("completed");
+  expect((await poll(client)).json()).toMatchObject({ status: "idle" });
+  await redis.del("match:ticket:" + matchId);
+  expect((await report(host)).statusCode).toBe(200);
+  expect((await report(outsider)).statusCode).toBe(403);
+  expect(await db.$count(matches)).toBe(1);
+});
+
+test.each(["winner", "score"])("disputed %s is terminal with zero rating change", async field => {
+  const { host, client, matchId, body, report } = await pair();
+  await report(host);
+  const change = field === "winner" ? { winnerId: client.id, loserId: host.id } : { loserScore: 1 };
+  const result = await report(client, { ...body, ...change });
+  expect(result.statusCode).toBe(409);
+  expect(result.json()).toEqual({ status: "disputed" });
+  expect((await report(host)).statusCode).toBe(409);
+  expect(JSON.parse((await redis.get("match:ticket:" + matchId))!).status).toBe("disputed");
+  expect(await db.$count(matches)).toBe(0);
+  expect(await record(host)).toMatchObject({ eloRating: 1000, wins: 0 });
+  expect(await record(client)).toMatchObject({ eloRating: 1000, losses: 0 });
+});
+
+test("client retries alone cannot forfeit the host and an unknown ticket returns 404", async () => {
+  const { client, report, matchId } = await pair();
+  expect((await report(client)).statusCode).toBe(202);
+  await new Promise(resolve => setTimeout(resolve, env.REPORT_FORFEIT_GRACE_MS + 20));
+  expect((await report(client)).statusCode).toBe(202);
+  await redis.del("match:ticket:" + matchId);
+  expect((await report(client)).statusCode).toBe(404);
+  expect(await db.$count(matches)).toBe(0);
+});
+
+test("host retry finalizes once after grace, using the first reported stats", async () => {
+  const { host, client, report, body, matchId } = await pair();
+  expect((await report(host)).statusCode).toBe(202);
+  await new Promise(resolve => setTimeout(resolve, env.REPORT_FORFEIT_GRACE_MS + 20));
+  const final = await report(host, { ...body, durationSec: 600 });
+  expect(final.statusCode).toBe(201);
+  expect(final.json()).toMatchObject({ result: "forfeit", winnerId: host.id, durationSec: 240,
+    metadata: { forfeitReason: "opponent_no_report", eloBreakdown: { burned: 8, transferA: 16 } }, idempotencyKey: matchId });
+  expect((await report(client)).statusCode).toBe(200);
+  expect(await record(client)).toMatchObject({ losses: 1, eloRating: 976 });
+});
+
+test.each(["valkey", "postgres"])("tiered signed wins use %s positions and preserve metadata", async source => {
+  const a = await player(1100), b = await player(900);
+  await db.insert(players).values(Array.from({ length: 98 }, (_, i) => ({
+    username: "tier" + i, email: i + "@example.invalid", passwordHash: "unused",
+  })));
+  await rebuildLeaderboardFromDb();
+  if (source === "postgres") await redis.del(leaderboardKey);
+  const result = await dedicated(JSON.stringify({ ...summary(a,b), metadata: { venue: "test" } }));
+  expect(result.statusCode).toBe(201);
+  expect((await db.select().from(matches))[0]?.metadata).toMatchObject({
+    venue: "test", eloBreakdown: { source, size: 100, rankA: 1, rankB: 100, kA: 16, kB: 32, burned: 0 },
+  });
+  const rows = await db.select().from(playerMatchStats);
+  expect(rows).toHaveLength(2);
+  expect(rows.reduce((sum, row) => sum + row.eloDelta, 0)).toBe(0);
+  for (const row of rows) expect(row.eloBefore + row.eloDelta).toBe(row.eloAfter);
+  await rebuildLeaderboardFromDb();
+});
+
+test("stale Valkey scores cannot override locked ratings on a floor-limited win", async () => {
+  const a = await player(100), b = await player(103);
+  await redis.zadd(leaderboardKey, 2000, a.id, 103, b.id);
+  const result = await dedicated(JSON.stringify(summary(a,b)));
+  expect(result.statusCode).toBe(201);
+  expect(result.json()).toMatchObject({ metadata: { eloBreakdown: {
+    source: "postgres", rankA: 2, rankB: 1, transferA: 3, burned: 0,
+  } } });
+  expect((await record(a)).eloRating).toBe(103);
+  expect((await record(b)).eloRating).toBe(100);
+});
+
+test("dedicated forfeit burns a penalty without paying it to the winner in slot B", async () => {
+  const a = await player(), b = await player();
+  const body = summary(a,b);
+  const result = await dedicated(JSON.stringify({ ...body, result: "forfeit", winnerId: b.id, loserId: a.id }));
+  expect(result.statusCode).toBe(201);
+  expect(result.json()).toMatchObject({ metadata: { eloBreakdown: { burned: 8, transferA: -16 } } });
+  expect((await record(a)).eloRating).toBe(976);
+  expect((await record(b)).eloRating).toBe(1016);
+});
+
+test("equal ELO has identical ZREVRANK, page and SQL fallback ranks", async () => {
+  const group = await Promise.all([player(), player(), player()]);
+  await rebuildLeaderboardFromDb();
+  const url = "/api/v1/leaderboard";
+  const cached = (await app.inject(url)).json();
+  const ids = group.map(p => p.id).toSorted().toReversed();
+  for (const [i,id] of ids.entries()) {
+    expect(await redis.zrevrank(leaderboardKey,id)).toBe(i);
+    await redis.del(leaderboardKey);
+    expect((await app.inject("/api/v1/players/" + id)).json()).toMatchObject({ rank: i + 1 });
+    await rebuildLeaderboardFromDb();
+  }
+  await redis.del(leaderboardKey);
+  expect((await app.inject(url)).json()).toEqual(cached);
+  await rebuildLeaderboardFromDb();
+});

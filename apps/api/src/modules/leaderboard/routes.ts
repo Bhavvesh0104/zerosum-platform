@@ -1,8 +1,9 @@
-import { and, desc, eq, gt, inArray, lt, or, sql } from "drizzle-orm";
+import { and, desc, eq, gt, inArray, or, sql } from "drizzle-orm";
 import type { FastifyInstance } from "fastify";
 import { z } from "zod";
 import { db } from "../../db/client.js";
 import { players as p } from "../../db/schema.js";
+import { benchmarkEnabled } from "../../env.js";
 import { getPlayerRank, getTopRange, rebuildLeaderboardFromDb } from "../../lib/redis.js";
 import { authenticate } from "../auth/tokens.js";
 
@@ -13,7 +14,7 @@ export async function rankFor(player: { id: string; eloRating: number }) {
   if (rank !== null) return rank;
   void rebuildLeaderboardFromDb();
   return 1 + await db.$count(p, or(gt(p.eloRating, player.eloRating),
-    and(eq(p.eloRating, player.eloRating), lt(p.id, player.id))));
+    and(eq(p.eloRating, player.eloRating), gt(p.id, player.id))));
 }
 
 async function page(offset: number, limit: number) {
@@ -26,18 +27,29 @@ async function page(offset: number, limit: number) {
     }
   }
   const rows = await db.select(summary).from(p)
-    .orderBy(sql`${desc(p.eloRating)} nulls last`, p.id).offset(offset).limit(limit);
+    .orderBy(sql`${desc(p.eloRating)} nulls last`, sql`${desc(p.id)} nulls last`).offset(offset).limit(limit);
   if (offset === 0 || rows.length) void rebuildLeaderboardFromDb();
   return rows.map((row, i) => ({ ...row, rank: offset + i + 1 }));
 }
 
 export async function leaderboardRoutes(app: FastifyInstance) {
-  app.get("/leaderboard", async (req, reply) => {
+  const pagination = z.strictObject({
+    offset: z.coerce.number().int().min(0).max(2147483647).default(0),
+    limit: z.coerce.number().int().min(1).max(100).default(50),
+  });
+  const options = benchmarkEnabled ? { config: { rateLimit: false as const } } : {};
+  if (benchmarkEnabled) {
+    app.get("/benchmark/leaderboard", options, async req => {
+      const { offset, limit } = pagination.parse(req.query);
+      const rank = sql<number>`row_number() over (order by ${p.eloRating} desc, ${p.id} desc)`.mapWith(Number);
+      const items = await db.select({ ...summary, rank }).from(p)
+        .orderBy(desc(p.eloRating), desc(p.id)).offset(offset).limit(limit);
+      return { items };
+    });
+  }
+  app.get("/leaderboard", options, async (req, reply) => {
     if (req.headers.authorization !== undefined) reply.header("Cache-Control", "no-store");
-    const { offset, limit } = z.strictObject({
-      offset: z.coerce.number().int().min(0).max(2147483647).default(0),
-      limit: z.coerce.number().int().min(1).max(100).default(50),
-    }).parse(req.query);
+    const { offset, limit } = pagination.parse(req.query);
     const id = req.headers.authorization === undefined ? undefined : await authenticate(req.headers.authorization);
     const items = await page(offset, limit);
     if (!id) return { items };

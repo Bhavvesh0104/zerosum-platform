@@ -6,12 +6,15 @@ import rateLimit from "@fastify/rate-limit";
 import Fastify from "fastify";
 import { sql } from "drizzle-orm";
 import { db, pool } from "./db/client.js";
-import { env } from "./env.js";
+import { benchmarkEnabled, env } from "./env.js";
 import { closeRedis, redis } from "./lib/redis.js";
 import { registerErrors } from "./middleware/errors.js";
 import { authRoutes } from "./modules/auth/routes.js";
 import { leaderboardRoutes } from "./modules/leaderboard/routes.js";
 import { playerRoutes } from "./modules/players/routes.js";
+import { configRoutes } from "./modules/config/ranked.js";
+import { matchRoutes } from "./modules/matches/routes.js";
+import { rankedRoutes } from "./modules/matchmaking/routes.js";
 
 export function buildApp() {
   const app = Fastify({
@@ -22,7 +25,7 @@ export function buildApp() {
       return typeof id === "string" && /^[\w.-]{1,128}$/.test(id) ? id : randomUUID();
     },
     logger: {
-      level: env.NODE_ENV === "test" ? "silent" : "info",
+      level: env.NODE_ENV === "test" ? "silent" : benchmarkEnabled ? "warn" : "info",
       serializers: { req: req => ({ method: req.method, url: req.url?.split("?")[0] }) },
       redact: [
         "req.headers.authorization", "req.headers.cookie", 'res.headers["set-cookie"]',
@@ -55,5 +58,8 @@ export function buildApp() {
   app.register(authRoutes, { prefix: "/api/v1/auth" });
   app.register(playerRoutes, { prefix: "/api/v1" });
   app.register(leaderboardRoutes, { prefix: "/api/v1" });
+  app.register(configRoutes, { prefix: "/api/v1" });
+  app.register(matchRoutes, { prefix: "/api/v1" });
+  app.register(rankedRoutes, { prefix: "/api/v1/ranked" });
   return app;
 }

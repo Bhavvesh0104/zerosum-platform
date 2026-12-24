@@ -1,0 +1,40 @@
+import { z } from "zod";
+import { mapPool, rules } from "../config/ranked.js";
+
+const id = z.uuid().toLowerCase();
+const count = z.int32().nonnegative();
+const stats = z.strictObject({
+  playerId: id, kills: count.max(100), deaths: count, headshots: count,
+}).refine(s => s.headshots <= s.kills, { path: ["headshots"] });
+
+const fields = {
+  winnerId: id.nullable(), loserId: id.nullable(),
+  result: z.enum(["win", "forfeit", "draw"]),
+  winnerScore: count, loserScore: count, mapName: z.enum(mapPool),
+  durationSec: count.min(1).max(3600),
+  playerStats: z.tuple([stats, stats]),
+  aborted: z.boolean(),
+};
+
+function plausible(s: z.infer<typeof reportFields> & { mode?: string }) {
+  const ids = s.playerStats.map(p => p.playerId);
+  if (ids[0] === ids[1] || (s.result !== "forfeit" && s.durationSec < 5)) return false;
+  if (s.mode !== "custom") {
+    if (s.winnerScore > rules.roundsToWin || s.loserScore >= rules.roundsToWin) return false;
+    if (s.result === "win" && s.winnerScore !== rules.roundsToWin) return false;
+  }
+  if (s.result === "draw") {
+    return s.winnerId === null && s.loserId === null && s.winnerScore === s.loserScore;
+  }
+  return s.winnerId !== null && s.loserId !== null && s.winnerId !== s.loserId
+    && ids.includes(s.winnerId) && ids.includes(s.loserId);
+}
+
+const reportFields = z.strictObject(fields);
+export const reportSchema = reportFields.refine(plausible);
+export const dedicatedSchema = reportFields.extend({
+  aborted: z.boolean().default(false),
+  mode: z.enum(["ranked", "custom"]).optional(),
+  metadata: z.record(z.string(), z.json()).optional(),
+}).refine(plausible);
+export type Summary = z.infer<typeof dedicatedSchema>;

@@ -27,6 +27,23 @@ async function profile(id: string, self: boolean) {
   return { ...player, winRate: games ? player.wins / games : 0, rank: await rankFor(player) };
 }
 
+export function historyQuery(id: string, limit: number, after?: z.infer<typeof cursorSchema>) {
+  return db.select({
+    matchId: s.matchId,
+    // A JS Date would drop the last three digits of PostgreSQL timestamps.
+    playedAt: sql<string>`to_char(${s.playedAt} at time zone 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US"Z"')`,
+    kills: s.kills, deaths: s.deaths, headshots: s.headshots,
+    eloBefore: s.eloBefore, eloAfter: s.eloAfter, eloDelta: s.eloDelta,
+    mode: m.mode, result: m.result, winnerId: m.winnerId,
+    playerAId: m.playerAId, playerBId: m.playerBId, mapName: m.mapName,
+    winnerScore: m.winnerScore, loserScore: m.loserScore, durationSec: m.durationSec,
+  }).from(s).innerJoin(m, eq(s.matchId, m.id))
+    .where(and(eq(s.playerId, id), after
+      ? sql`(${s.playedAt}, ${s.matchId}) < (${after.playedAt}::timestamptz, ${after.matchId}::uuid)`
+      : undefined))
+    .orderBy(sql`${desc(s.playedAt)} nulls last`, sql`${desc(s.matchId)} nulls last`).limit(limit + 1);
+}
+
 export async function playerRoutes(app: FastifyInstance) {
   app.get("/players/me", async (req, reply) => {
     reply.header("Cache-Control", "no-store");
@@ -40,20 +57,7 @@ export async function playerRoutes(app: FastifyInstance) {
       cursor: z.base64url().min(1).max(512).optional(),
     }).parse(req.query);
     const after = cursor ? decode(cursor) : undefined;
-    const items = await db.select({
-      matchId: s.matchId,
-      // A JS Date would drop the last three digits of PostgreSQL timestamps.
-      playedAt: sql<string>`to_char(${s.playedAt} at time zone 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US"Z"')`,
-      kills: s.kills, deaths: s.deaths, headshots: s.headshots,
-      eloBefore: s.eloBefore, eloAfter: s.eloAfter, eloDelta: s.eloDelta,
-      mode: m.mode, result: m.result, winnerId: m.winnerId,
-      playerAId: m.playerAId, playerBId: m.playerBId, mapName: m.mapName,
-      winnerScore: m.winnerScore, loserScore: m.loserScore, durationSec: m.durationSec,
-    }).from(s).innerJoin(m, eq(s.matchId, m.id))
-      .where(and(eq(s.playerId, id), after
-        ? sql`(${s.playedAt}, ${s.matchId}) < (${after.playedAt}::timestamptz, ${after.matchId}::uuid)`
-        : undefined))
-      .orderBy(sql`${desc(s.playedAt)} nulls last`, sql`${desc(s.matchId)} nulls last`).limit(limit + 1);
+    const items = await historyQuery(id, limit, after);
     let nextCursor = null;
     if (items.length > limit) {
       items.pop();

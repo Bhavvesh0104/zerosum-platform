@@ -1,4 +1,4 @@
-import "./setup.js";
+import { reset } from "./setup.js";
 import { randomUUID } from "node:crypto";
 import { sql } from "drizzle-orm";
 import { afterAll, beforeEach, expect, test, vi } from "vitest";
@@ -21,10 +21,6 @@ async function post(path: string, payload?: object, headers: Record<string, stri
 const web = (token: string) => ({ cookie: "zs_refresh_token=" + token });
 const bearer = (token: string) => ({ authorization: "Bearer " + token });
 
-async function reset() {
-  await db.execute(sql`truncate player_match_stats, matches, refresh_tokens, players`);
-  await redis.del(leaderboardKey);
-}
 beforeEach(reset);
 afterAll(async () => {
   try {
