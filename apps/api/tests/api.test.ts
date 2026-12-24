@@ -1,0 +1,175 @@
+import "./setup.js";
+import { randomUUID } from "node:crypto";
+import { sql } from "drizzle-orm";
+import { afterAll, beforeEach, expect, test, vi } from "vitest";
+import { buildApp } from "../src/app.js";
+import { db } from "../src/db/client.js";
+import { matches, playerMatchStats, players } from "../src/db/schema.js";
+import { leaderboardKey, redis } from "../src/lib/redis.js";
+
+const app = buildApp();
+const ue = { "x-client-type": "ue5" };
+const account = { username: "Player_1", email: "Test@Example.com", password: "secure_example" };
+const credentials = { identifier: account.username, password: account.password };
+type Session = { accessToken: string; player: { id: string }; refreshToken?: string };
+type Board = { items: { id: string; rank: number }[]; currentPlayer?: { id: string; rank: number } };
+type History = { items: { matchId: string }[]; nextCursor: string | null };
+
+async function post(path: string, payload?: object, headers: Record<string, string> = {}) {
+  return app.inject({ method: "POST", url: "/api/v1/auth/" + path, headers, payload });
+}
+const web = (token: string) => ({ cookie: "zs_refresh_token=" + token });
+const bearer = (token: string) => ({ authorization: "Bearer " + token });
+
+async function reset() {
+  await db.execute(sql`truncate player_match_stats, matches, refresh_tokens, players`);
+  await redis.del(leaderboardKey);
+}
+beforeEach(reset);
+afterAll(async () => {
+  try {
+    await reset();
+  } finally {
+    await app.close();
+  }
+});
+
+test("liveness and readiness", async () => {
+  const live = await app.inject("/health/live");
+  expect(live.statusCode).toBe(200);
+  expect(live.json()).toEqual({ status: "ok" });
+  const ready = await app.inject("/health/ready");
+  expect(ready.statusCode).toBe(200);
+  expect(ready.json()).toEqual({ status: "ready", db: "ok", redis: "ok" });
+});
+
+test("web cookie lifecycle and authenticated profile", async () => {
+  const registered = await post("register", account);
+  expect(registered.statusCode).toBe(201);
+  expect(registered.cookies[0]).toMatchObject({
+    name: "zs_refresh_token", httpOnly: true, path: "/api/v1/auth", sameSite: "Lax",
+  });
+  expect(registered.json()).not.toHaveProperty("refreshToken");
+  const login = await post("login", { ...credentials, identifier: account.email });
+  expect(login.statusCode).toBe(200);
+  expect(login.json()).not.toHaveProperty("refreshToken");
+  const me = await app.inject({ url: "/api/v1/players/me", headers: bearer(login.json<Session>().accessToken) });
+  expect(me.statusCode).toBe(200);
+  expect(me.json()).toMatchObject({ email: "test@example.com", rank: 1, eloRating: 1000, winRate: 0 });
+  expect(me.json()).not.toHaveProperty("passwordHash");
+  const old = login.cookies[0]!.value;
+  const rotated = await post("refresh", undefined, web(old));
+  expect(rotated.statusCode).toBe(200);
+  expect(rotated.json()).not.toHaveProperty("refreshToken");
+  const current = rotated.cookies[0]!.value;
+  expect(current).not.toBe(old);
+  const logout = await post("logout", undefined, web(current));
+  expect(logout.statusCode).toBe(204);
+  expect(logout.cookies[0]?.value).toBe("");
+  expect((await post("refresh", undefined, web(current))).statusCode).toBe(401);
+});
+
+test("replay revokes descendants and preserves a separate login", async () => {
+  const first = (await post("register", account)).cookies[0]!.value;
+  const separate = (await post("login", credentials)).cookies[0]!.value;
+  const next = (await post("refresh", undefined, web(first))).cookies[0]!.value;
+  const replay = await post("refresh", undefined, web(first));
+  expect(replay.statusCode).toBe(401);
+  expect(replay.cookies[0]?.value).toBe("");
+  expect((await post("refresh", undefined, web(next))).statusCode).toBe(401);
+  expect((await post("refresh", undefined, web(separate))).statusCode).toBe(200);
+});
+
+test("two simultaneous rotations cannot leave a surviving token", async () => {
+  const first = (await post("register", account)).cookies[0]!.value;
+  const responses = await Promise.all([1, 2].map(() => post("refresh", undefined, web(first))));
+  expect(responses.map(r => r.statusCode).toSorted()).toEqual([200, 401]);
+  const next = responses.find(r => r.statusCode === 200)!.cookies[0]!.value;
+  expect((await post("refresh", undefined, web(next))).statusCode).toBe(401);
+});
+
+test("UE5 uses only JSON throughout", async () => {
+  const registered = await post("register", account, ue);
+  expect(registered.statusCode).toBe(201);
+  expect(registered.json<Session>().refreshToken).toHaveLength(43);
+  const login = await post("login", credentials, ue);
+  const refreshToken = login.json<Session>().refreshToken;
+  expect(refreshToken).toHaveLength(43);
+  const next = await post("refresh", { refreshToken }, ue);
+  expect(next.statusCode).toBe(200);
+  const current = next.json<Session>().refreshToken;
+  expect(current).toHaveLength(43);
+  expect(current).not.toBe(refreshToken);
+  const logout = await post("logout", { refreshToken: current }, ue);
+  expect(logout.statusCode).toBe(204);
+  for (const r of [registered, login, next, logout]) expect(r.headers["set-cookie"]).toBeUndefined();
+  expect((await post("refresh", { refreshToken: current }, ue)).statusCode).toBe(401);
+});
+
+test("validation, auth failures, origin and conflict responses are sanitized", async () => {
+  const bad = await post("register", { ...account, extra: true }, { "x-request-id": "req-42" });
+  expect(bad.statusCode).toBe(400);
+  expect(bad.json()).toMatchObject({ error: { requestId: "req-42", code: "VALIDATION" } });
+  expect(bad.body).not.toContain(account.password);
+  expect((await post("register", account, { origin: "https://invalid.example" })).statusCode).toBe(403);
+  await post("register", account);
+  expect((await post("register", account)).statusCode).toBe(409);
+  for (const identifier of ["unknown", account.username]) {
+    const failed = await post("login", { identifier, password: "incorrect" });
+    expect(failed.statusCode).toBe(401);
+    expect(failed.json()).toMatchObject({ error: { message: "Invalid credentials" } });
+  }
+  expect((await app.inject("/api/v1/players/me")).statusCode).toBe(401);
+  expect((await app.inject("/api/v1/leaderboard?limit=101")).statusCode).toBe(400);
+});
+
+async function seed() {
+  const [a, b] = await db.insert(players).values(["alpha", "bravo"].map((username, index) => ({
+    username, email: username + "@example.com", passwordHash: "unused", eloRating: 1100 + index * 100,
+  }))).returning({ id: players.id });
+  if (!a || !b) throw new Error("Missing fixture");
+  return [a.id, b.id] as const;
+}
+
+test("Redis order, current player, SQL fallback and async repopulation", async () => {
+  const session = (await post("register", account)).json<Session>();
+  const [a, b] = await seed();
+  expect(await redis.zscore(leaderboardKey, session.player.id)).toBe("1000");
+  await redis.zadd(leaderboardKey, 1500, a, 1200, b);
+  const url = "/api/v1/leaderboard";
+  const cached = await app.inject({ url: url + "?limit=2", headers: bearer(session.accessToken) });
+  expect(cached.json<Board>().items.map(row => row.id)).toEqual([a, b]);
+  expect(cached.json<Board>().currentPlayer).toMatchObject({ id: session.player.id, rank: 3 });
+  await redis.del(leaderboardKey);
+  const fallback = await app.inject(url);
+  expect(fallback.json<Board>().items.map(row => row.id)).toEqual([b, a, session.player.id]);
+  await vi.waitFor(async () => expect(await redis.zrevrange(leaderboardKey, 0, -1)).toEqual([b, a, session.player.id]));
+});
+
+test("public profile and history preserve timestamp ties across page boundaries", async () => {
+  const [a, b] = await seed();
+  const url = "/api/v1/players/" + a;
+  const profile = await app.inject(url);
+  expect(profile.json()).toMatchObject({ id: a, rank: 2 });
+  expect(profile.json()).not.toHaveProperty("email");
+  expect(profile.json()).not.toHaveProperty("passwordHash");
+  const ids = [randomUUID(), randomUUID(), randomUUID(), randomUUID()].toSorted().toReversed();
+  for (const [i, id] of ids.entries()) {
+    const playedAt = i === 3 ? new Date("2025-01-02") : sql`'2025-01-01T00:00:00.123456Z'::timestamptz`;
+    await db.insert(matches).values({
+      id, idempotencyKey: id, playerAId: a, playerBId: b, winnerId: a, playedAt,
+      winnerScore: 5, loserScore: 2, durationSec: 100, mapName: "Depot",
+    });
+    await db.insert(playerMatchStats).values({
+      matchId: id, playerId: a, playedAt, kills: 5, deaths: 2, headshots: 3,
+      eloBefore: 1000, eloAfter: 1016, eloDelta: 16,
+    });
+  }
+  const history = url + "/matches?limit=2";
+  const first = (await app.inject(history)).json<History>();
+  expect(first.items.map(row => row.matchId)).toEqual([ids[3], ids[0]]);
+  const second = (await app.inject(history + "&cursor=" + first.nextCursor)).json<History>();
+  expect(second.items.map(row => row.matchId)).toEqual([ids[1], ids[2]]);
+  expect(second.nextCursor).toBeNull();
+  expect((await app.inject(history + "&cursor=broken")).statusCode).toBe(400);
+});

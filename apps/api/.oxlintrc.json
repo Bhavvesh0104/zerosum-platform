@@ -1,0 +1,5 @@
+{
+  "plugins": ["typescript", "oxc", "unicorn"],
+  "categories": { "correctness": "error", "suspicious": "error" },
+  "rules": { "oxc/no-async-endpoint-handlers": "off", "typescript/no-explicit-any": "error", "typescript/ban-ts-comment": "error", "no-empty": "error" }
+}

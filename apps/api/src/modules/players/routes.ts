@@ -1,0 +1,67 @@
+import { and, desc, eq, sql } from "drizzle-orm";
+import type { FastifyInstance } from "fastify";
+import { z } from "zod";
+import { db } from "../../db/client.js";
+import { matches as m, playerMatchStats as s, players as p } from "../../db/schema.js";
+import { ApiError } from "../../middleware/errors.js";
+import { authenticate } from "../auth/tokens.js";
+import { rankFor, summary } from "../leaderboard/routes.js";
+
+const params = z.strictObject({ id: z.uuid() });
+const cursorSchema = z.strictObject({ playedAt: z.iso.datetime(), matchId: z.uuid() });
+
+function decode(value: string) {
+  try {
+    return cursorSchema.parse(JSON.parse(Buffer.from(value, "base64url").toString()));
+  } catch {
+    throw new ApiError(400, "INVALID_CURSOR", "Invalid match cursor");
+  }
+}
+
+async function profile(id: string, self: boolean) {
+  const [player] = await db.select({
+    ...summary, createdAt: p.createdAt, ...(self ? { email: p.email } : {}),
+  }).from(p).where(eq(p.id, id));
+  if (!player) throw new ApiError(404, "NOT_FOUND", "Player not found");
+  const games = player.wins + player.losses;
+  return { ...player, winRate: games ? player.wins / games : 0, rank: await rankFor(player) };
+}
+
+export async function playerRoutes(app: FastifyInstance) {
+  app.get("/players/me", async (req, reply) => {
+    reply.header("Cache-Control", "no-store");
+    return profile(await authenticate(req.headers.authorization), true);
+  });
+  app.get("/players/:id", async req => profile(params.parse(req.params).id, false));
+  app.get("/players/:id/matches", async req => {
+    const { id } = params.parse(req.params);
+    const { limit, cursor } = z.strictObject({
+      limit: z.coerce.number().int().min(1).max(100).default(20),
+      cursor: z.base64url().min(1).max(512).optional(),
+    }).parse(req.query);
+    const after = cursor ? decode(cursor) : undefined;
+    const items = await db.select({
+      matchId: s.matchId,
+      // A JS Date would drop the last three digits of PostgreSQL timestamps.
+      playedAt: sql<string>`to_char(${s.playedAt} at time zone 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US"Z"')`,
+      kills: s.kills, deaths: s.deaths, headshots: s.headshots,
+      eloBefore: s.eloBefore, eloAfter: s.eloAfter, eloDelta: s.eloDelta,
+      mode: m.mode, result: m.result, winnerId: m.winnerId,
+      playerAId: m.playerAId, playerBId: m.playerBId, mapName: m.mapName,
+      winnerScore: m.winnerScore, loserScore: m.loserScore, durationSec: m.durationSec,
+    }).from(s).innerJoin(m, eq(s.matchId, m.id))
+      .where(and(eq(s.playerId, id), after
+        ? sql`(${s.playedAt}, ${s.matchId}) < (${after.playedAt}::timestamptz, ${after.matchId}::uuid)`
+        : undefined))
+      .orderBy(sql`${desc(s.playedAt)} nulls last`, sql`${desc(s.matchId)} nulls last`).limit(limit + 1);
+    let nextCursor = null;
+    if (items.length > limit) {
+      items.pop();
+      const last = items.at(-1);
+      if (last) nextCursor = Buffer.from(JSON.stringify({
+        playedAt: last.playedAt, matchId: last.matchId,
+      })).toString("base64url");
+    }
+    return { items, nextCursor };
+  });
+}
