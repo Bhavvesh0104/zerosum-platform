@@ -4,6 +4,7 @@ import { z } from "zod";
 import { db } from "../../db/client.js";
 import { matches as m, playerMatchStats as s, players as p, playerStats as totals } from "../../db/schema.js";
 import { ApiError } from "../../middleware/errors.js";
+import { mapPool } from "../config/ranked.js";
 import { authenticate } from "../auth/tokens.js";
 import { breakdown, globalStats, rankFor, summary } from "../leaderboard/routes.js";
 
@@ -61,9 +62,9 @@ async function profile(id: string, self: boolean) {
   };
 }
 
-export function historyQuery(id: string, limit: number, after?: z.infer<typeof cursorSchema>) {
+export function historyQuery(id: string, limit: number, after?: z.infer<typeof cursorSchema>, map?: string) {
   return db.select({
-    matchId: s.matchId,
+    matchId: s.matchId, opponent: { id: p.id, username: p.username },
     ratingData: sql<unknown>`${m.metadata} -> 'eloBreakdown'`,
     // A JS Date would drop the last three digits of PostgreSQL timestamps.
     playedAt: sql<string>`to_char(${s.playedAt} at time zone 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US"Z"')`,
@@ -73,7 +74,8 @@ export function historyQuery(id: string, limit: number, after?: z.infer<typeof c
     playerAId: m.playerAId, playerBId: m.playerBId, mapName: m.mapName,
     winnerScore: m.winnerScore, loserScore: m.loserScore, durationSec: m.durationSec,
   }).from(s).innerJoin(m, eq(s.matchId, m.id))
-    .where(and(eq(s.playerId, id), after
+    .innerJoin(p, eq(p.id, sql`case when ${m.playerAId} = ${s.playerId} then ${m.playerBId} else ${m.playerAId} end`))
+    .where(and(eq(s.playerId, id), map ? eq(m.mapName, map) : undefined, after
       ? sql`(${s.playedAt}, ${s.matchId}) < (${after.playedAt}::timestamptz, ${after.matchId}::uuid)`
       : undefined))
     .orderBy(sql`${desc(s.playedAt)} nulls last`, sql`${desc(s.matchId)} nulls last`).limit(limit + 1);
@@ -87,12 +89,13 @@ export async function playerRoutes(app: FastifyInstance) {
   app.get("/players/:id", async req => profile(params.parse(req.params).id, false));
   app.get("/players/:id/matches", async req => {
     const { id } = params.parse(req.params);
-    const { limit, cursor } = z.strictObject({
+    const { limit, cursor, map } = z.strictObject({
+      map: z.enum(mapPool).optional(),
       limit: z.coerce.number().int().min(1).max(100).default(20),
       cursor: z.base64url().min(1).max(512).optional(),
     }).parse(req.query);
     const after = cursor ? decode(cursor) : undefined;
-    const items = await historyQuery(id, limit, after);
+    const items = await historyQuery(id, limit, after, map);
     let nextCursor = null;
     if (items.length > limit) {
       items.pop();

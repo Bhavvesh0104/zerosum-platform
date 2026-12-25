@@ -78,3 +78,25 @@ it("requests and confirms a password reset without parsing a 204 body", async ()
   expect(fetcher).toHaveBeenLastCalledWith("/api/v1/auth/password/reset/confirm",
     expect.objectContaining({ body: JSON.stringify({ email, code: "001234", newPassword: "new password" }) }));
 });
+
+it("uses the private profile and never replays an invalid 2FA code on refresh", async () => {
+  const fetcher = vi.fn().mockResolvedValueOnce(session("token"))
+    .mockResolvedValueOnce(Response.json({ email2faEnabled: false }))
+    .mockResolvedValueOnce(Response.json({ status: "email_code_required" }, { status: 202 }))
+    .mockResolvedValueOnce(Response.json({ error: { code: "INVALID_CODE" } }, { status: 401 }))
+    .mockResolvedValueOnce(new Response(null, { status: 204 }));
+  vi.stubGlobal("fetch", fetcher);
+  const client = createClient();
+  await client.refresh();
+  expect((await client.account()).email2faEnabled).toBe(false);
+  expect(fetcher).toHaveBeenLastCalledWith("/api/v1/players/me",
+    expect.objectContaining({ headers: { Authorization: "Bearer token" } }));
+  await client.twoFactor(true, { password: "testPass" });
+  expect(fetcher).toHaveBeenLastCalledWith("/api/v1/auth/2fa/request",
+    expect.objectContaining({ body: JSON.stringify({ enabled: true, password: "testPass" }) }));
+  await expect(client.twoFactor(true, { code: "000001" })).rejects.toMatchObject({ status: 401 });
+  expect(fetcher).toHaveBeenCalledTimes(4);
+  await client.twoFactor(true, { code: "001234" });
+  expect(fetcher).toHaveBeenLastCalledWith("/api/v1/auth/2fa/confirm",
+    expect.objectContaining({ body: JSON.stringify({ enabled: true, code: "001234" }) }));
+});

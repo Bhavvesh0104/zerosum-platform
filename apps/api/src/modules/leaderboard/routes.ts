@@ -59,14 +59,40 @@ const pagination = z.strictObject({
   limit: z.coerce.number().int().min(1).max(100).default(50),
 });
 const query = pagination.extend({
+  search: z.string().trim().min(1).max(32).optional(),
   sort: z.enum(["elo", "kd", "winRate"]).default("elo"),
   map: z.enum(mapPool).optional(),
   weapon: z.enum(weaponNames).optional(),
 });
 
+// Rank before filtering names so a single search result keeps its ladder position.
+async function searchPlayers({ sort, map, weapon, limit, offset, search }: z.infer<typeof query>, id?: string) {
+  const scoped = !!(map || weapon || sort !== "elo");
+  const metric = { elo: p.eloRating, kd, winRate: breakdown.winRate }[sort];
+  const scope = and(eq(s.playerId, p.id), eq(s.mapName, map ?? ""), eq(s.weapon, weapon ?? ""));
+  const fields = scoped ? { ...summary, games: s.games, wins: s.wins, losses: s.losses, winRate: breakdown.winRate } : summary;
+  return db.transaction(async tx => {
+    const ranked = tx.select({
+      id: p.id, username: p.username,
+      rank: sql<number>`row_number() over (order by ${metric} desc, ${p.id} desc)`.mapWith(Number).as("position"),
+    }).from(p).leftJoin(s, scope).where(scoped ? qualification(sort) : undefined).as("ranked");
+    const matches = sql`strpos(lower(${ranked.username}), lower(${search})) > 0`;
+    const totalPlayers = await tx.$count(ranked, matches);
+    const rows = () => tx.select({ ...fields, rank: ranked.rank }).from(ranked)
+      .innerJoin(p, eq(p.id, ranked.id)).leftJoin(s, scope);
+    const items = await rows().where(matches).orderBy(ranked.rank).limit(limit).offset(offset);
+    if (!id) return { items, totalPlayers };
+    const currentPlayer = items.find(row => row.id === id) ?? (await rows().where(eq(ranked.id, id)))[0] ?? null;
+    return { items, totalPlayers, currentPlayer };
+  }, { isolationLevel: "repeatable read", accessMode: "read only" });
+}
+
+function qualification(sort: string) {
+  return and(gte(s.games, 5), sort === "winRate" ? sql`${s.wins} + ${s.losses} >= 5` : undefined);
+}
+
 async function standings({ sort, map, weapon, offset, limit }: z.infer<typeof query>, id?: string) {
-  const scope = and(eq(s.mapName, map ?? ""), eq(s.weapon, weapon ?? ""), gte(s.games, 5),
-    sort === "winRate" ? sql`${s.wins} + ${s.losses} >= 5` : undefined);
+  const scope = and(eq(s.mapName, map ?? ""), eq(s.weapon, weapon ?? ""), qualification(sort));
   const metric = { elo: p.eloRating, kd, winRate: breakdown.winRate }[sort];
   const fields = { ...base, ...combat, games: s.games, wins: s.wins, losses: s.losses, kd, winRate: breakdown.winRate };
   return db.transaction(async tx => {
@@ -101,6 +127,7 @@ export async function leaderboardRoutes(app: FastifyInstance) {
     if (req.headers.authorization !== undefined) reply.header("Cache-Control", "no-store");
     const params = query.parse(req.query);
     const id = req.headers.authorization === undefined ? undefined : await authenticate(req.headers.authorization);
+    if (params.search) return searchPlayers(params, id);
     if (params.map || params.weapon || params.sort !== "elo") return standings(params, id);
     const result = await page(params.offset, params.limit);
     if (!id) return result;

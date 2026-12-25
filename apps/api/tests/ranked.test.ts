@@ -460,6 +460,9 @@ test("scoped standings enforce sample size, rank off-page players and use the se
   expect(await board("sort=winRate&weapon=MP7&offset=1", a)).toMatchObject({
     totalPlayers: 2, items: [{ id: b.id, rank: 2, winRate: 0 }], currentPlayer: { id: a.id, rank: 1 },
   });
+  expect(await board("sort=kd&weapon=MP7&map=L_Eden&search=no_such_player", a)).toMatchObject({
+    totalPlayers: 0, items: [], currentPlayer: { id: a.id, rank: 2 },
+  });
   expect(await board("sort=kd&weapon=M4A1")).toMatchObject({ totalPlayers: 1, items: [{ id: a.id, kd: 45 }] });
   expect(await board("weapon=MP7&map=L_Nexus")).toEqual({ totalPlayers: 0, items: [] });
   expect(await board("sort=winRate&offset=2")).toEqual({ totalPlayers: 2, items: [] });

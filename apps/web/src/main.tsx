@@ -7,6 +7,7 @@ import { Leaderboard, Loading } from "./Leaderboard";
 import "@fontsource/barlow-condensed/latin-700.css";
 import "./style.css";
 
+const Account = lazy(() => import("./Account"));
 const Auth = lazy(() => import("./Auth"));
 const Profile = lazy(() => import("./Profile"));
 const Privacy = lazy(() => import("./Privacy"));
@@ -18,11 +19,11 @@ const queries = new QueryClient({ defaultOptions: { queries: {
 function Home() {
   return <article className="max-w-2xl">
     <h1>ZeroSum</h1>
-    <p>A 1v1 competitive first-person shooter built in Unreal Engine 5.5, featuring peer-to-peer custom lobbies, ranked 3-round (first to 2 wins) matchmaking, and a live global leaderboard.</p>
-    <p><strong>Custom 1v1</strong> · Guest-by-default EOS Connect P2P lobbies with 6-character join codes.</p>
-    <p><strong>Ranked 1v1</strong> · 3 rounds (first to 2 wins), 5 kills or 3:00 per round, automated rating &amp; global rankings.</p>
-    <p><strong>Arenas</strong> · Eden, Monolith, Nexus<br /><strong>Arsenal</strong> · MP7, MP5, M4A1, AK-103</p>
-    <a className="primary hover:text-[#072218]! inline-block rounded px-4 py-3" href="https://github.com/Bhavvesh0104/zerosum-releases/releases/latest/download/ZeroSum-Win64-v0.1.0.zip">Download for Windows — v0.1.0</a>
+    <p>A competitive 1v1 shooter built with Unreal Engine 5.5.</p>
+    <p><strong>Custom 1v1:</strong> Join a private lobby as a guest with a six-character code.</p>
+    <p><strong>Ranked 1v1:</strong> First to 2 rounds, 5 kills or 3:00 per round.</p>
+    <p><strong>Arenas:</strong> Eden, Monolith, Nexus<br /><strong>Arsenal:</strong> MP7, MP5, M4A1, AK-103</p>
+    <a className="primary inline-block rounded px-4 py-3" href="https://github.com/Bhavvesh0104/zerosum-releases/releases/latest/download/ZeroSum-Win64-v0.1.0.zip">Download for Windows (v0.1.0)</a>
     <p><a href="https://github.com/Bhavvesh0104/zerosum-releases" target="_blank" rel="noopener noreferrer">For more info, visit ZeroSum on GitHub</a></p>
   </article>;
 }
@@ -76,36 +77,41 @@ function App() {
           <path fill="currentColor" d="M2 11H11L5 17H0ZM30 17H21L27 11H32Z"/>
         </svg>ZEROSUM
       </Link>
-      <nav className="flex gap-6"><NavLink to="/leaderboard">Leaderboard</NavLink>
-        <NavLink to="/privacy">Privacy &amp; Overview</NavLink></nav>
+      <nav className="flex gap-6"><NavLink to="/">Overview</NavLink><NavLink to="/leaderboard">Leaderboard</NavLink>
+        {player && <NavLink to="/account">Account</NavLink>}</nav>
       <div className="ml-auto flex items-center gap-3">
         {player ? <>
-          <Link className="account" to={"/players/" + player.id}>{player.username} · Rating: {player.eloRating} pts</Link>
+          <Link className="account" to={"/players/" + player.id}>{player.username} ({player.eloRating} PTS)</Link>
           <button disabled={leaving} onClick={logout}>Logout</button>
         </> : <>
           <Link to="/login">Sign In</Link>
-          <Link className="primary hover:text-[#072218]! rounded px-3 py-2" to="/register">Create Account</Link>
+          <Link className="primary rounded px-3 py-2" to="/register">Create Account</Link>
         </>}
       </div>
     </div></header>
     <main className="wrap tabular-nums">
-      {waking ? <p className="banner" role="status">Waking free-tier API (~30–50s)... Retrying automatically.</p> : null}
+      {waking ? <p className="banner" role="status">Connecting to the server. Retrying automatically.</p> : null}
       {notice ? <p role="alert">{notice}</p> : null}
       {restore.isError && !player ? <p role="alert">Session restore failed. <button onClick={() => void restore.refetch()}>Retry</button></p> : null}
       <Suspense fallback={<Loading />}>
         <Routes>
           <Route path="/" element={<Home />} />
-          {["/register", "/login", "/forgot-password"].map(path =>
-            <Route key={path} path={path} element={player
+          {["/register", "/login", "/forgot-password", "/reset-password"].map(path =>
+            <Route key={path} path={path} element={player && (path === "/register" || path === "/login")
               ? <Navigate replace to={"/players/" + player.id} />
               : <Auth key={path} path={path} client={client} />} />)}
-          <Route path="/leaderboard" element={<Leaderboard client={client} userId={player?.id} />} />
-          <Route path="/players/:id" element={<Profile />} />
+          <Route path="/account" element={player
+            ? <Account key={player.id} client={client} id={player.id} />
+            : restore.isPending ? <Loading /> : <Navigate replace to="/login" />} />
+          <Route path="/leaderboard" element={restore.isPending && !player && !waking
+            ? <Loading /> : <Leaderboard client={client} userId={player?.id} />} />
+          <Route path="/players/:id" element={<Profile key={pathname} />} />
           <Route path="/privacy" element={<Privacy />} />
-          <Route path="*" element={<Link to="/leaderboard">Page unavailable · Back to leaderboard</Link>} />
+          <Route path="*" element={<Link to="/leaderboard">Page unavailable / Back to leaderboard</Link>} />
         </Routes>
       </Suspense>
     </main>
+    <footer><div className="wrap"><Link to="/privacy">Privacy</Link></div></footer>
   </>;
 }
 

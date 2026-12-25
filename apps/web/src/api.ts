@@ -1,14 +1,25 @@
 type Player = { id: string; username: string; eloRating: number };
 type Session = { accessToken: string; player: Player & { email: string } };
 export type Standing = Player & { kd: number; kills?: number; headshots?: number; wins: number; losses: number; rank: number };
-export type Profile = Standing & { createdAt: string; winRate: number };
+export type Split = {
+  mapName?: string; weapon?: string; games: number; kills: number; deaths: number;
+  headshots: number; wins: number; losses: number; kd: number; winRate: number;
+};
+export type Profile = Standing & {
+  createdAt: string; winRate: number; byMap: Split[]; byWeapon: Split[]; byMapWeapon: Split[];
+};
+type Account = Profile & { email: string; email2faEnabled: boolean };
 type Board = { totalPlayers: number; items: Standing[]; currentPlayer?: Standing | null };
 export type Config = {
-  weapons: Record<string, unknown>;
+  weapons: Record<string, {
+    rpm: number; damage: { near: number; mid: number; far: number };
+    falloffMeters: number[]; headshotMultiplier: number;
+  }>;
   mapPool: string[];
   rules: { maxRounds: number; roundsToWin: number; killLimit: number; timeLimitSec: number };
 };
 export type Match = {
+  opponent: { id: string; username: string };
   matchId: string; playedAt: string; kills: number; deaths: number; headshots: number;
   eloBefore: number; eloAfter: number; eloDelta: number; mode: "ranked" | "custom";
   result: "win" | "draw" | "forfeit"; winnerId: string | null; playerAId: string;
@@ -22,7 +33,7 @@ export type HistoryPage = { items: Match[]; nextCursor: string | null };
 type Credentials = { password: string } & ({ identifier: string } | { username: string; email: string });
 
 export class ApiError extends Error {
-  constructor(readonly status: number, message: string) {
+  constructor(readonly status: number, message: string, readonly code?: string) {
     super(message);
   }
 }
@@ -47,7 +58,7 @@ async function send(path: string, init: RequestInit) {
   const response = await fetch(base + path, { ...init, credentials: "include" });
   if (!response.ok) {
     const body: unknown = await response.json().catch(() => null);
-    throw new ApiError(response.status, errorMessage(body, response.status));
+    throw new ApiError(response.status, errorMessage(body, response.status), (body as { error?: { code?: string } } | null)?.error?.code);
   }
   return response;
 }
@@ -102,7 +113,32 @@ export function createClient() {
     return refreshPromise;
   }
 
+  async function authorized(path: string, init: RequestInit) {
+    const sent = session;
+    const attempt = () => send("/api/v1" + path, {
+      ...init, headers: { ...init.headers, ...(session && { Authorization: "Bearer " + session.accessToken }) },
+    });
+    try {
+      return await attempt();
+    } catch (error) {
+      // Wrong codes and passwords are also 401s. Never replay those attempts.
+      if (!sent || !(error instanceof ApiError && error.status === 401) ||
+          (error.code && error.code !== "UNAUTHORIZED")) throw error;
+      if (session === sent && !loggingOut) await refresh();
+      if (session?.player.id !== sent.player.id) throw error;
+      return attempt();
+    }
+  }
+
   return {
+    async account(signal?: AbortSignal): Promise<Account> {
+      return (await authorized("/players/me", { signal })).json();
+    },
+    async twoFactor(enabled: boolean, proof: { password: string } | { code: string }) {
+      await authorized("/auth/2fa/" + ("password" in proof ? "request" : "confirm"), {
+        method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ enabled, ...proof }),
+      });
+    },
     subscribe(listener: () => void) {
       listeners.add(listener);
       return () => { listeners.delete(listener); };
@@ -137,20 +173,8 @@ export function createClient() {
       }
     },
     async leaderboard(offset: number, signal?: AbortSignal, filters = "") {
-      const path = "/api/v1/leaderboard?limit=50&offset=" + offset + (filters ? "&" + filters : "");
-      const attempt = () => request<Board>(path, {
-        signal, headers: session ? { Authorization: "Bearer " + session.accessToken } : {},
-      });
-      const sent = session;
-      try {
-        return await attempt();
-      } catch (error) {
-        if (!sent || !(error instanceof ApiError && error.status === 401)) throw error;
-        // A late 401 may arrive after another request has already rotated.
-        if (session === sent && !loggingOut) await refresh();
-        if (session?.player.id !== sent.player.id) throw error;
-        return attempt();
-      }
+      const path = "/leaderboard?limit=50&offset=" + offset + (filters ? "&" + filters : "");
+      return (await authorized(path, { signal })).json() as Promise<Board>;
     },
   };
 }

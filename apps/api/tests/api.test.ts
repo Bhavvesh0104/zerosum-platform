@@ -199,7 +199,7 @@ test("public profile and history preserve timestamp ties across page boundaries"
     const playedAt = i === 3 ? new Date("2025-01-02") : sql`'2025-01-01T00:00:00.123456Z'::timestamptz`;
     await db.insert(matches).values({
       id, idempotencyKey: id, playerAId: a, playerBId: b, winnerId: a, playedAt,
-      winnerScore: 5, loserScore: 2, durationSec: 100, mapName: "Depot",
+      winnerScore: 5, loserScore: 2, durationSec: 100, mapName: i === 3 ? "L_Nexus" : "L_Eden",
     });
     await db.insert(playerMatchStats).values({
       matchId: id, playerId: a, playedAt, kills: 5, deaths: 2, headshots: 3,
@@ -207,10 +207,22 @@ test("public profile and history preserve timestamp ties across page boundaries"
     });
   }
   const history = url + "/matches?limit=2";
+  expect((await app.inject(history + "&map=L_Nexus")).json()).toMatchObject({
+    items: [{ matchId: ids[3], opponent: { id: b, username: "bravo" } }], nextCursor: null,
+  });
+  expect((await app.inject(history + "&map=unknown")).statusCode).toBe(400);
   const first = (await app.inject(history)).json<History>();
   expect(first.items.map(row => row.matchId)).toEqual([ids[3], ids[0]]);
   const second = (await app.inject(history + "&cursor=" + first.nextCursor)).json<History>();
   expect(second.items.map(row => row.matchId)).toEqual([ids[1], ids[2]]);
   expect(second.nextCursor).toBeNull();
   expect((await app.inject(history + "&cursor=broken")).statusCode).toBe(400);
+});
+
+test("player search keeps rank, treats underscores literally and counts off-page results", async () => {
+  await seed();
+  const url = "/api/v1/leaderboard?search=";
+  expect((await app.inject(url + "LPH")).json()).toMatchObject({ totalPlayers: 1, items: [{ rank: 2, username: "alpha" }] });
+  expect((await app.inject(url + "_")).json()).toEqual({ totalPlayers: 0, items: [] });
+  expect((await app.inject(url + "a&offset=2")).json()).toEqual({ totalPlayers: 2, items: [] });
 });
