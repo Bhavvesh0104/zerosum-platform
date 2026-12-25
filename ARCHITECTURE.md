@@ -85,7 +85,7 @@ Production sends through [Brevo REST](https://developers.brevo.com/reference/sen
 
 `GET /api/v1/config/ranked` publishes the maps, rules and weapon table for five minutes. The SHA-256 version covers the compact UTF-8 JSON of the response fields in publication order, excluding `configVersion`. Weapon distances are in meters. The same rules and map pool drive matchmaking.
 
-A ranked match lasts up to three rounds. Each round ends at five kills or 300 seconds. The first player to win two rounds wins the match. The API takes round counts in `winnerScore` and `loserScore`, match-wide combat totals in `playerStats` and total elapsed seconds in `durationSec`. The game resolves round ties. A match draw has equal round scores and null winner and loser IDs.
+A ranked match lasts up to three rounds. Each round ends at five kills or 180 seconds. The first player to win two rounds wins the match. The API takes round counts in `winnerScore` and `loserScore`, match-wide combat totals in `playerStats` and total elapsed seconds in `durationSec`. The game resolves round ties. A match draw has equal round scores and null winner and loser IDs.
 
 ### Bo3 rating model v2
 
@@ -129,9 +129,9 @@ Both ingestion paths reserve `metadata.eloBreakdown` for the model version, posi
 
 All four ranked endpoints require an access JWT. The API reads the joining player's name and rating from PostgreSQL. One Valkey Lua invocation handles active-match lookup, enqueue or heartbeat, opponent selection, both removals and publication of the ticket and two active pointers. Other requests cannot run between these operations. Queue cancellation removes only the caller's sorted-set and hash entries.
 
-The queue uses `queue:ranked` for rating and `queue:ranked:meta` for timestamps and display data. The script measures time in Valkey, discards candidates silent for over 30 seconds, and selects the earliest eligible opponent. The older wait widens the allowed gap from 150 by 100 every ten seconds up to 1,000. Polling can trigger a match. Pairing scans candidates within that cap, so a large dense queue increases script time. These scripts assume a single Redis keyspace on one shard.
+The queue uses `queue:ranked` for rating and `queue:ranked:meta` for timestamps and display data. The script measures time in Valkey, discards candidates silent for over 30 seconds, and selects the closest eligible opponent by Elo, breaking ties by queue age. The longer wait allows a gap of 100 initially, 250 at 10 seconds, 500 at 20 seconds and any gap at 30 seconds. Joins and polls scan the full queue atomically, so script time grows linearly with queue size. These scripts assume a single Redis keyspace on one shard.
 
-The earlier player hosts. Only that player can publish a six-character uppercase alphanumeric EOS code. A ready session needs continued `GET /api/v1/ranked/status` polling during play. Each such heartbeat renews the 600-second lease for the ticket and both active pointers so a 15-minute match can finish. Queue polling every two to three seconds also keeps the pre-match heartbeat fresh. Completing or disputing a match releases only pointers that still name its ticket.
+The earlier player hosts. Only that player can publish a six-character uppercase alphanumeric EOS code. A ready session needs continued `GET /api/v1/ranked/status` polling during play. Each such heartbeat renews the 600-second lease for the ticket and both active pointers. Queue polling every two to three seconds also keeps the pre-match heartbeat fresh. Completing or disputing a match releases only pointers that still name its ticket.
 
 ## Who can submit a result
 

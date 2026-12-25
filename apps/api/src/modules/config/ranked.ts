@@ -3,7 +3,7 @@ import type { FastifyInstance } from "fastify";
 
 export const mapPool = ["L_Eden", "L_Monolith", "L_Nexus"] as const;
 export const rules = {
-  maxRounds: 3, roundsToWin: 2, killLimit: 5, timeLimitSec: 300,
+  maxRounds: 3, roundsToWin: 2, killLimit: 5, timeLimitSec: 180,
   rating: {
     model: "bo3-v2", baseK: 32, closeK: 24, floor: 100, scale: 400,
     minPlayers: 100, tiers: [{ topPercent: 1, k: 16 }, { topPercent: 10, k: 24 }],

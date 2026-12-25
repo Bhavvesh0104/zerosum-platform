@@ -18,7 +18,7 @@ if current then
   local ticket = redis.call("GET", "match:ticket:" .. current)
   if ticket then
     local t = cjson.decode(ticket)
-    -- Three rounds can last longer than ten minutes. A live EOS session
+    -- A live EOS session
     -- renews its lease on status polls without reviving released players.
     if action == "poll" and t.status == "ready" then
       redis.call("EXPIRE", "match:ticket:" .. current, 600)
@@ -55,19 +55,27 @@ local function earlier(a,b)
   return a.joinedAtMs < b.joinedAtMs or
     (a.joinedAtMs == b.joinedAtMs and a.joinedUs < b.joinedUs)
 end
-local peer, other
-for _, candidate in ipairs(redis.call("ZRANGEBYSCORE", queue, me.elo-1000, me.elo+1000)) do
+-- Use the longer queue wait, even when the newcomer triggers pairing.
+local function eloWindow(waitMs)
+  if waitMs < 10000 then return 100 end
+  if waitMs < 20000 then return 250 end
+  if waitMs < 30000 then return 500 end
+  return math.huge
+end
+
+local peer, other, bestGap
+-- An older opponent can qualify at any rating. ZRANGE also gives a stable final tie-break.
+for _, candidate in ipairs(redis.call("ZRANGE", queue, 0, -1)) do
   if candidate ~= id then
     local info = read(candidate)
-    if info then
+    if info and redis.call("EXISTS", active(candidate)) == 1 then
+      remove(candidate)
+    elseif info then
       local waited = now - math.min(me.joinedAtMs, info.joinedAtMs)
-      local window = math.min(1000, 150 + 100 * math.floor(waited / 10000))
-      if math.abs(me.elo - info.elo) <= window and (not other or earlier(info, other)) then
-        if redis.call("EXISTS", active(candidate)) == 0 then
-          peer, other = candidate, info
-        else
-          remove(candidate)
-        end
+      local gap = math.abs(me.elo - info.elo)
+      if gap <= eloWindow(waited) and
+         (not other or gap < bestGap or (gap == bestGap and earlier(info, other))) then
+        peer, other, bestGap = candidate, info, gap
       end
     end
   end

@@ -70,7 +70,7 @@ test("public config hash and disabled benchmark route", async () => {
   expect(res.headers["cache-control"]).toContain("public");
   expect(configVersion).toBe(createHash("sha256").update(JSON.stringify(config)).digest("hex"));
   expect(config).toMatchObject({ rules: { rating: rules.rating } });
-  expect(config).toMatchObject({ mapPool, rules: { roundsToWin: 2, maxRounds: 3, timeLimitSec: 300, killLimit: 5 },
+  expect(config).toMatchObject({ mapPool, rules: { roundsToWin: 2, maxRounds: 3, timeLimitSec: 180, killLimit: 5 },
     weapons: { MP7: { rpm: 950 }, MP5: { rpm: 800 }, M4A1: { rpm: 810 }, AK103: { rpm: 600 } } });
   expect((await app.inject("/api/v1/benchmark/leaderboard")).statusCode).toBe(404);
 });
@@ -184,6 +184,28 @@ async function age(p: Player, ageMs: number, stale = false) {
   if (stale) info.lastSeenMs -= ageMs;
   await redis.hset(key, p.id, JSON.stringify(info));
 }
+
+test.each([
+  [0, 100, true], [0, 101, false],
+  [10000, 250, true], [10000, 251, false],
+  [20000, 500, true], [20000, 501, false],
+  [30000, 1800, true],
+] as const)("older wait %i ms and Elo gap %i yield match=%s", async (wait, gap, matched) => {
+  const first = await player(), next = await player(1000 + gap);
+  await join(first);
+  await age(first, wait);
+  expect((await join(next)).json()).toMatchObject(matched
+    ? { status: "matched_client", opponent: { id: first.id } }
+    : { status: "queued" });
+});
+
+test("closest eligible opponent beats the oldest, with queue age breaking ties", async () => {
+  const far = await player(600), near = await player(920), tied = await player(1080);
+  for (const p of [far, near, tied]) await join(p);
+  await age(far, 30000);
+  await age(near, 1000);
+  expect((await join(await player())).json()).toMatchObject({ opponent: { id: near.id } });
+});
 
 test("widening on heartbeat, earlier host, validated EOS handoff and host authorization", async () => {
   const host = await player(), client = await player(1220);
@@ -425,7 +447,7 @@ test("scoped standings enforce sample size, rank off-page players and use the se
   }
   for (let i = 0; i < 4; i++) expect((await dedicated(data)).statusCode).toBe(201);
   expect(await board("sort=elo&limit=1")).toMatchObject({
-    totalPlayers: 3, items: [{ id: a.id, kd: 10 / 3, winRate: 1, wins: 5 }],
+    totalPlayers: 3, items: [{ id: a.id, kd: 10 / 3, kills: 50, headshots: 20, winRate: 1, wins: 5 }],
   });
   expect(await board("map=L_Eden&limit=1", b)).toMatchObject({
     totalPlayers: 2, items: [{ id: a.id, games: 5 }], currentPlayer: { id: b.id, rank: 2 },
@@ -433,7 +455,7 @@ test("scoped standings enforce sample size, rank off-page players and use the se
   expect(await board("sort=kd&limit=1", c)).toMatchObject({ items: [{ id: a.id }], currentPlayer: null });
   expect(await board("sort=kd&weapon=MP7&map=L_Eden&limit=1", a)).toMatchObject({
     totalPlayers: 2, items: [{ id: b.id, rank: 1, kd: 3, winRate: 0 }],
-    currentPlayer: { id: a.id, rank: 2, kd: 1 / 3, winRate: 1 },
+    currentPlayer: { id: a.id, rank: 2, kd: 1 / 3, kills: 5, headshots: 5, winRate: 1 },
   });
   expect(await board("sort=winRate&weapon=MP7&offset=1", a)).toMatchObject({
     totalPlayers: 2, items: [{ id: b.id, rank: 2, winRate: 0 }], currentPlayer: { id: a.id, rank: 1 },

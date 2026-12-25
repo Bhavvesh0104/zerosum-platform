@@ -12,7 +12,11 @@ const kd = sql<number>`coalesce(${s.kills}, 0)::float8 / greatest(${s.deaths}, 1
 const winRate = (t: typeof p | typeof s) =>
   sql<number>`coalesce(${t.wins}::float8 / nullif(${t.wins} + ${t.losses}, 0), 0)`;
 const base = { id: p.id, username: p.username, eloRating: p.eloRating };
-export const summary = { ...base, wins: p.wins, losses: p.losses, kd, winRate: winRate(p) };
+const combat = {
+  kills: sql<number>`coalesce(${s.kills}, 0)`.mapWith(Number),
+  headshots: sql<number>`coalesce(${s.headshots}, 0)`.mapWith(Number),
+};
+export const summary = { ...base, ...combat, wins: p.wins, losses: p.losses, kd, winRate: winRate(p) };
 export const globalStats = and(eq(s.playerId, p.id), eq(s.mapName, ""), eq(s.weapon, ""));
 export const breakdown = {
   mapName: s.mapName, weapon: s.weapon, games: s.games, wins: s.wins, losses: s.losses,
@@ -64,7 +68,7 @@ async function standings({ sort, map, weapon, offset, limit }: z.infer<typeof qu
   const scope = and(eq(s.mapName, map ?? ""), eq(s.weapon, weapon ?? ""), gte(s.games, 5),
     sort === "winRate" ? sql`${s.wins} + ${s.losses} >= 5` : undefined);
   const metric = { elo: p.eloRating, kd, winRate: breakdown.winRate }[sort];
-  const fields = { ...base, games: s.games, wins: s.wins, losses: s.losses, kd, winRate: breakdown.winRate };
+  const fields = { ...base, ...combat, games: s.games, wins: s.wins, losses: s.losses, kd, winRate: breakdown.winRate };
   return db.transaction(async tx => {
     const totalPlayers = await tx.$count(s, scope);
     const rows = await tx.select(fields).from(s).innerJoin(p, eq(p.id, s.playerId))

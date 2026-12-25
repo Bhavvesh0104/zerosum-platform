@@ -2,9 +2,16 @@
 
 Ranked matchmaking, match telemetry, and a live leaderboard for **ZeroSum**, a 1v1 tactical FPS built in Unreal Engine 5.5. The game client and React web dashboard share accounts, ranked rules, and player history.
 
-- **Live Web (Cloudflare Pages):** [zerosum-platform.pages.dev](https://zerosum-platform.pages.dev)
+- **Live Web (Cloudflare Pages):** [zerosum-platform.pages.dev](https://zerosum-platform.pages.dev/)
+- **Play ZeroSum:** [Game releases](https://github.com/Bhavvesh0104/zerosum-releases) · [Windows Shipping v0.1.0](https://github.com/Bhavvesh0104/zerosum-releases/releases/tag/v0.1.0)
 - **Live API (Render · Singapore):** [zerosum-api-7eyn.onrender.com/health/ready](https://zerosum-api-7eyn.onrender.com/health/ready) *(free-tier instance; first request after idle may take ~30–50s to wake)*
 - **Docs:** [Architecture & measurements](ARCHITECTURE.md) · [UE5.5 HTTP contract](docs/ue5-api-contract.md)
+
+## Game Releases
+
+[zerosum-releases](https://github.com/Bhavvesh0104/zerosum-releases) hosts the Unreal Engine 5.5 Windows Shipping builds. [Download v0.1.0 for Windows](https://github.com/Bhavvesh0104/zerosum-releases/releases/latest/download/ZeroSum-Win64-v0.1.0.zip) to play. The client is preconfigured for the [live production platform](https://zerosum-platform.pages.dev/).
+
+Anyone can clone this repository and run the web frontend, Fastify API, PostgreSQL, Valkey and tests locally. The game client source stays private because it contains third-party assets and EOS credentials. You cannot rebuild the packaged client from this repository or point it at a self-hosted backend.
 
 ## How a ranked match works
 
@@ -20,7 +27,7 @@ Ranked matchmaking, match telemetry, and a live leaderboard for **ZeroSum**, a 1
 | Web & same-origin proxy | React 19, Vite, TanStack Query, Tailwind CSS on **Cloudflare Pages + Pages Functions** |
 | API | Node 24, TypeScript, Fastify 5, Drizzle ORM, Argon2id on **Render (Docker)** |
 | Datastores | **Neon** (PostgreSQL 16) · **Upstash** (TLS Redis / Valkey-compatible) |
-| Verification | GitHub Actions CI, 67 Vitest tests including integration coverage against real PostgreSQL 16 and Valkey 8 (zero DB/cache mocks) |
+| Verification | GitHub Actions CI, Vitest tests including integration coverage against real PostgreSQL 16 and Valkey 8 (zero DB/cache mocks) |
 
 ## Local measurements
 

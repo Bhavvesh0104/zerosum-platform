@@ -1,6 +1,6 @@
 import { StrictMode, lazy, Suspense, useEffect, useState, useSyncExternalStore } from "react";
 import { createRoot } from "react-dom/client";
-import { BrowserRouter, Link, NavLink, Route, Routes, useLocation } from "react-router-dom";
+import { BrowserRouter, Link, Navigate, NavLink, Route, Routes, useLocation } from "react-router-dom";
 import { QueryClient, QueryClientProvider, useQuery } from "@tanstack/react-query";
 import { ApiError, createClient, ready } from "./api";
 import { Leaderboard, Loading } from "./Leaderboard";
@@ -15,12 +15,23 @@ const queries = new QueryClient({ defaultOptions: { queries: {
   retry: (count, error) => count < 1 && !(error instanceof ApiError && error.status < 500),
 } } });
 
+function Home() {
+  return <article className="max-w-2xl">
+    <h1>ZeroSum</h1>
+    <p>A 1v1 competitive first-person shooter built in Unreal Engine 5.5, featuring peer-to-peer custom lobbies, ranked 3-round (first to 2 wins) matchmaking, and a live global leaderboard.</p>
+    <p><strong>Custom 1v1</strong> · Guest-by-default EOS Connect P2P lobbies with 6-character join codes.</p>
+    <p><strong>Ranked 1v1</strong> · 3 rounds (first to 2 wins), 5 kills or 3:00 per round, automated rating &amp; global rankings.</p>
+    <p><strong>Arenas</strong> · Eden, Monolith, Nexus<br /><strong>Arsenal</strong> · MP7, MP5, M4A1, AK-103</p>
+    <a className="primary hover:text-[#072218]! inline-block rounded px-4 py-3" href="https://github.com/Bhavvesh0104/zerosum-releases/releases/latest/download/ZeroSum-Win64-v0.1.0.zip">Download for Windows — v0.1.0</a>
+    <p><a href="https://github.com/Bhavvesh0104/zerosum-releases" target="_blank" rel="noopener noreferrer">For more info, visit ZeroSum on GitHub</a></p>
+  </article>;
+}
+
 function App() {
   const { pathname } = useLocation();
   useEffect(() => { window.scrollTo(0, 0); }, [pathname]);
   const [client] = useState(createClient);
   const player = useSyncExternalStore(client.subscribe, client.player);
-  const [modal, setModal] = useState(false);
   const [leaving, setLeaving] = useState(false);
   const [notice, setNotice] = useState("");
   const [slow, setSlow] = useState(false);
@@ -39,7 +50,7 @@ function App() {
   }, [health.data, health.failureCount, slow]);
 
   const restore = useQuery({
-    queryKey: ["restore"], enabled: !!health.data, retry: false, staleTime: Infinity,
+    queryKey: ["restore"], enabled: !!health.data && !player, retry: false, staleTime: Infinity,
     queryFn: async () => { await client.refresh(); return true; },
     refetchOnReconnect: false, refetchOnWindowFocus: false,
   });
@@ -65,14 +76,16 @@ function App() {
           <path fill="currentColor" d="M2 11H11L5 17H0ZM30 17H21L27 11H32Z"/>
         </svg>ZEROSUM
       </Link>
-      <nav className="flex gap-6"><NavLink to="/">Leaderboard</NavLink>
+      <nav className="flex gap-6"><NavLink to="/leaderboard">Leaderboard</NavLink>
         <NavLink to="/privacy">Privacy &amp; Overview</NavLink></nav>
       <div className="ml-auto flex items-center gap-3">
         {player ? <>
-          <Link className="account" to={"/players/" + player.id}>{player.username} · {player.eloRating} ELO</Link>
+          <Link className="account" to={"/players/" + player.id}>{player.username} · Rating: {player.eloRating} pts</Link>
           <button disabled={leaving} onClick={logout}>Logout</button>
-        </> : <button className="primary" disabled={restore.isPending || restore.isFetching}
-          onClick={() => setModal(true)}>Sign In / Register</button>}
+        </> : <>
+          <Link to="/login">Sign In</Link>
+          <Link className="primary hover:text-[#072218]! rounded px-3 py-2" to="/register">Create Account</Link>
+        </>}
       </div>
     </div></header>
     <main className="wrap tabular-nums">
@@ -81,14 +94,16 @@ function App() {
       {restore.isError && !player ? <p role="alert">Session restore failed. <button onClick={() => void restore.refetch()}>Retry</button></p> : null}
       <Suspense fallback={<Loading />}>
         <Routes>
-          <Route path="/" element={<Leaderboard client={client} userId={player?.id} />} />
+          <Route path="/" element={<Home />} />
+          {["/register", "/login", "/forgot-password"].map(path =>
+            <Route key={path} path={path} element={player
+              ? <Navigate replace to={"/players/" + player.id} />
+              : <Auth key={path} path={path} client={client} />} />)}
+          <Route path="/leaderboard" element={<Leaderboard client={client} userId={player?.id} />} />
           <Route path="/players/:id" element={<Profile />} />
           <Route path="/privacy" element={<Privacy />} />
-          <Route path="*" element={<Link to="/">Page unavailable · Back to leaderboard</Link>} />
+          <Route path="*" element={<Link to="/leaderboard">Page unavailable · Back to leaderboard</Link>} />
         </Routes>
-      </Suspense>
-      <Suspense fallback={<span role="status">Opening sign in…</span>}>
-        {modal ? <Auth client={client} close={() => setModal(false)} /> : null}
       </Suspense>
     </main>
   </>;

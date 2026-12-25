@@ -11,7 +11,7 @@ it("shares a silent restore and treats a missing cookie as signed out", async ()
   vi.stubGlobal("fetch", fetcher);
   const client = createClient();
   await Promise.all([client.refresh(), client.refresh()]);
-  expect(fetcher).toHaveBeenCalledExactlyOnceWith("/api/v1/auth/refresh", { method: "POST", credentials: "include" });
+  expect(fetcher).toHaveBeenCalledExactlyOnceWith("/api/v1/auth/refresh?optional=1", { method: "POST", credentials: "include" });
   expect(client.player()).toBeUndefined();
 });
 
@@ -20,7 +20,7 @@ it("rotates once for concurrent and late 401s, retrying with the new JWT", async
   const late = Promise.withResolvers<Response>();
   vi.stubGlobal("fetch", async (url: string, init: RequestInit) => {
     if (url.endsWith("/login")) return session("old");
-    if (url.endsWith("/refresh")) {
+    if (url.endsWith("/refresh?optional=1")) {
       rotations++;
       return session("new");
     }
@@ -49,4 +49,32 @@ it("does not loop on a second unauthorized response", async () => {
   await client.refresh();
   await expect(client.leaderboard(0)).rejects.toMatchObject({ status: 401 });
   expect(fetcher).toHaveBeenCalledTimes(4);
+});
+
+it("keeps an email challenge separate from a session and preserves leading zeros", async () => {
+  const fetcher = vi.fn().mockResolvedValueOnce(new Response(null, { status: 204 }))
+    .mockResolvedValueOnce(Response.json({ challengeId: "challenge" }, { status: 202 }))
+    .mockResolvedValueOnce(session("verified"));
+  vi.stubGlobal("fetch", fetcher);
+  const client = createClient();
+  await client.refresh();
+  const id = await client.signIn({ identifier: "one", password: "test" });
+  expect(id).toBe("challenge");
+  expect(client.player()).toBeUndefined();
+  await client.verify(id!, "012345");
+  expect(fetcher).toHaveBeenLastCalledWith("/api/v1/auth/login/verify",
+    expect.objectContaining({ body: JSON.stringify({ challengeId: id, code: "012345" }) }));
+  expect(client.player()?.id).toBe("one");
+});
+
+it("requests and confirms a password reset without parsing a 204 body", async () => {
+  const fetcher = vi.fn().mockResolvedValueOnce(Response.json({ status: "accepted" }, { status: 202 }))
+    .mockResolvedValueOnce(new Response(null, { status: 204 }));
+  vi.stubGlobal("fetch", fetcher);
+  const client = createClient();
+  const email = "one@example.invalid";
+  await client.requestReset(email);
+  await client.reset(email, "001234", "new password");
+  expect(fetcher).toHaveBeenLastCalledWith("/api/v1/auth/password/reset/confirm",
+    expect.objectContaining({ body: JSON.stringify({ email, code: "001234", newPassword: "new password" }) }));
 });

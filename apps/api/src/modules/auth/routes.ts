@@ -164,6 +164,10 @@ export async function authRoutes(app: FastifyInstance, { mailer }: { mailer: Mai
 
   app.post("/refresh", { config }, async (req, reply) => {
     const raw = readToken(req);
+    // Browsers restore on every page load, including first visits without a cookie.
+    if (!raw && !ue5(req) && (req.query as { optional?: string }).optional === "1") {
+      return reply.code(204).send();
+    }
     const session = raw && await consume(raw, "refresh");
     if (!session) {
       if (!ue5(req)) reply.clearCookie(cookie, options);

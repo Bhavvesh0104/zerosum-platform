@@ -46,6 +46,8 @@ Public metadata at `GET /.well-known/openid-configuration` advertises the issuer
 
 ## Ranked queue and EOS
 
+Ranked matches are best of three, first to two wins. Each round ends at five kills or 3:00 (`rules.timeLimitSec = 180`).
+
 Use the **ZeroSum accessToken** on every ranked call. POST `/ranked/queue` without a body and poll GET `/ranked/status` every 2–3 seconds. Queue entries go stale after 30 seconds by default. Continue polling during play to renew the ready ticket's 600-second lease. Both return 200 with one of the following shapes.
 
 - `{status,waitSec}` for `idle` or `queued`.
@@ -86,7 +88,7 @@ A 202 response carries `{status:"awaiting_peer",graceWindowMs}`. Retry the uncha
 
 ## Reads and failures
 
-- GET `/leaderboard?limit=50&offset=0&sort=elo` accepts `sort=elo|kd|winRate`, optional `map=L_Eden|L_Monolith|L_Nexus` and optional `weapon=MP7|MP5|M4A1|AK103`. Values are case-sensitive. Combined filters use the intersection. Each item includes one-based rank, id, username, global eloRating, wins, losses, kd and winRate. Sort descending by metric then descending UUID. K/D is kills divided by max(1, deaths). Win rate is wins divided by wins plus losses, zero without decisions.
+- GET `/leaderboard?limit=50&offset=0&sort=elo` accepts `sort=elo|kd|winRate`, optional `map=L_Eden|L_Monolith|L_Nexus` and optional `weapon=MP7|MP5|M4A1|AK103`. Values are case-sensitive. Combined filters use the intersection. Each item includes one-based rank, id, username, global eloRating, wins, losses, kills, headshots, kd and winRate. Sort descending by metric then descending UUID. K/D is kills divided by max(1, deaths). Win rate is wins divided by wins plus losses, zero without decisions.
 - Global ELO includes all accounts. Other queries include `games` and require five games in the selected scope. Win rate sorting requires five decisions. Draws count as games only. Filtered ELO sorts qualified players by global rating, with combat and outcomes specific to the filter. `totalPlayers` counts eligible accounts before pagination even on empty pages. Request another page while `offset + limit < totalPlayers`. A bearer adds `currentPlayer`, the signed-in player's item or null when unqualified.
 - GET `/players/:id` adds createdAt and three arrays to the global standing. `byMap` rows include mapName, `byWeapon` rows include weapon and `byMapWeapon` rows include both. Each row also contains games, wins, losses, kills, deaths, headshots, kd and winRate. Only observed combinations appear, without a sample floor. Authenticated GET `/players/me` also includes email and email2faEnabled.
 - GET `/players/:id/matches?limit=20` returns `{items,nextCursor}`. Append the opaque cursor as `cursor` until null. Items include matchId, playedAt, both participant IDs, winnerId, result, mode, winnerScore, loserScore, mapName, durationSec, kills, deaths, headshots, eloBefore, eloAfter and eloDelta. Both list limits accept 1–100.

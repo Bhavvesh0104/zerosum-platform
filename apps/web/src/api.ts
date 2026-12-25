@@ -1,9 +1,10 @@
 type Player = { id: string; username: string; eloRating: number };
 type Session = { accessToken: string; player: Player & { email: string } };
-export type Standing = Player & { wins: number; losses: number; rank: number };
+export type Standing = Player & { kd: number; kills?: number; headshots?: number; wins: number; losses: number; rank: number };
 export type Profile = Standing & { createdAt: string; winRate: number };
-type Board = { totalPlayers: number; items: Standing[]; currentPlayer?: Standing };
+type Board = { totalPlayers: number; items: Standing[]; currentPlayer?: Standing | null };
 export type Config = {
+  weapons: Record<string, unknown>;
   mapPool: string[];
   rules: { maxRounds: number; roundsToWin: number; killLimit: number; timeLimitSec: number };
 };
@@ -65,8 +66,8 @@ export async function ready() {
   return true;
 }
 
-function auth(action: "register" | "login" | "refresh", body?: Credentials) {
-  return request<Session>("/api/v1/auth/" + action, {
+function auth(action: string, body?: Record<string, string>) {
+  return send("/api/v1/auth/" + action, {
     method: "POST",
     ...(body ? { headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) } : {}),
   });
@@ -87,7 +88,8 @@ export function createClient() {
     if (!refreshPromise) {
       const rotate = async () => {
         try {
-          update(await auth("refresh"));
+          const response = await auth("refresh?optional=1");
+          update(response.status === 204 ? null : await response.json());
         } catch (error) {
           if (!(error instanceof ApiError && error.status === 401)) throw error;
           update(null);
@@ -108,8 +110,21 @@ export function createClient() {
     player: () => session?.player,
     refresh,
     async signIn(fields: Credentials) {
-      await refreshPromise;
-      update(await auth("identifier" in fields ? "login" : "register", fields));
+      await refreshPromise?.catch(() => undefined);
+      const response = await auth("identifier" in fields ? "login" : "register", fields);
+      if (response.status === 202) return ((await response.json()) as { challengeId: string }).challengeId;
+      update(await response.json());
+      return undefined;
+    },
+    async verify(challengeId: string, code: string) {
+      update(await (await auth("login/verify", { challengeId, code })).json());
+    },
+    async requestReset(email: string) {
+      await auth("password/reset/request", { email });
+    },
+    async reset(email: string, code: string, newPassword: string) {
+      await auth("password/reset/confirm", { email, code, newPassword });
+      update(null);
     },
     async logout() {
       loggingOut = true;
@@ -121,8 +136,8 @@ export function createClient() {
         loggingOut = false;
       }
     },
-    async leaderboard(offset: number, signal?: AbortSignal) {
-      const path = "/api/v1/leaderboard?limit=50&offset=" + offset;
+    async leaderboard(offset: number, signal?: AbortSignal, filters = "") {
+      const path = "/api/v1/leaderboard?limit=50&offset=" + offset + (filters ? "&" + filters : "");
       const attempt = () => request<Board>(path, {
         signal, headers: session ? { Authorization: "Bearer " + session.accessToken } : {},
       });

@@ -21,9 +21,9 @@ function Game({ match: m, id }: { match: Match; id: string }) {
       <b className={result}>{result}</b>
       <strong>{m.mapName.replace(/^L_/, "")}</strong>
       <span>{(won ? scores : scores.reverse()).join(" – ")}</span>
-      <span>{m.kills} K / {m.deaths} D / {m.headshots} HS</span>
+      <span>{m.kills} K / {m.deaths} D / {m.headshots} Headshot Kills</span>
       <b className={m.eloDelta > 0 ? "win" : m.eloDelta < 0 ? "loss" : "draw"}>
-        {m.eloDelta > 0 ? "+" : ""}{m.eloDelta} ELO
+        {m.eloDelta > 0 ? "+" : ""}{m.eloDelta} pts
       </b>
       <time dateTime={m.playedAt} title={new Date(m.playedAt).toLocaleString()}>{elapsed(m.playedAt)}</time>
     </div>
@@ -50,23 +50,20 @@ export default function PlayerProfile() {
       (pageParam ? "&cursor=" + encodeURIComponent(pageParam) : ""), signal),
     getNextPageParam: last => last.nextCursor,
   });
-  if (!valid) return <Link to="/">Invalid player ID · Back to leaderboard</Link>;
+  if (!valid) return <Link to="/leaderboard">Invalid player ID · Back to leaderboard</Link>;
   if (profile.error) return <Failure error={profile.error} retry={profile.refetch} />;
   if (!profile.data) return <Loading />;
   const player = profile.data;
   const games = history.data?.pages.flatMap(p => p.items) ?? [];
-  const totals = games.reduce((sum, m) => ({
-    kills: sum.kills + m.kills, deaths: sum.deaths + m.deaths, hs: sum.hs + m.headshots,
-  }), { kills: 0, deaths: 0, hs: 0 });
   return <>
-    <Link className="eyebrow" to="/">← Global Leaderboard</Link>
+    <Link className="eyebrow" to="/leaderboard">← Global Leaderboard</Link>
     <h1>{player.username}</h1>
     <dl className="grid grid-cols-2 md:grid-cols-4 gap-3 my-7">
-      <div><dt>Current ELO</dt><dd>{player.eloRating}</dd></div>
+      <div><dt>Rating</dt><dd>{player.eloRating} pts</dd></div>
       <div><dt>Global rank</dt><dd>#{player.rank}</dd></div>
       <div><dt>W–L / Win %</dt><dd>{player.wins}–{player.losses} <small>{percent(player.wins, player.wins + player.losses)}</small></dd></div>
-      <div><dt>K/D / Headshot %</dt><dd>{totals.deaths ? (totals.kills / totals.deaths).toFixed(2) : "—"} <small>{percent(totals.hs, totals.kills)}</small></dd>
-        <small>Across {games.length} loaded matches</small></div>
+      <div><dt>K/D</dt><dd>{player.kd?.toFixed(2) ?? "—"}</dd>
+        <small>Headshot Kills {player.headshots ?? "—"} · HS Kills % {percent(player.headshots ?? 0, player.kills ?? 0)}</small></div>
     </dl>
     <h2>Match history</h2>
     {history.isPending ? <Loading /> : null}
