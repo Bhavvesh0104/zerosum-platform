@@ -64,7 +64,7 @@ local function eloWindow(waitMs)
 end
 
 local peer, other, bestGap
--- An older opponent can qualify at any rating. ZRANGE also gives a stable final tie-break.
+-- A long enough wait allows any rating gap. ZRANGE also gives a stable final tie-break.
 for _, candidate in ipairs(redis.call("ZRANGE", queue, 0, -1)) do
   if candidate ~= id then
     local info = read(candidate)

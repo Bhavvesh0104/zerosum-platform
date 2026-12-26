@@ -190,7 +190,7 @@ test.each([
   [10000, 250, true], [10000, 251, false],
   [20000, 500, true], [20000, 501, false],
   [30000, 1800, true],
-] as const)("older wait %i ms and Elo gap %i yield match=%s", async (wait, gap, matched) => {
+] as const)("longer wait %i ms and rating gap %i yield match=%s", async (wait, gap, matched) => {
   const first = await player(), next = await player(1000 + gap);
   await join(first);
   await age(first, wait);
@@ -315,7 +315,7 @@ test.each(["valkey", "postgres"])("tiered signed wins use %s positions and prese
   await rebuildLeaderboardFromDb();
 });
 
-test("history exposes only v2 rating fields from the requested player's perspective", async () => {
+test("history exposes only public rating fields from the requested player's perspective", async () => {
   const a = await player(1200), b = await player(1000);
   await rebuildLeaderboardFromDb();
   const result = await dedicated(JSON.stringify({
@@ -366,7 +366,7 @@ test("dedicated forfeit burns a penalty without paying it to the winner in slot 
   expect((await record(b)).eloRating).toBe(1016);
 });
 
-test("equal ELO has identical ZREVRANK, page and SQL fallback ranks", async () => {
+test("tied ratings produce identical ZREVRANK, page and SQL fallback ranks", async () => {
   const group = await Promise.all([player(), player(), player()]);
   await rebuildLeaderboardFromDb();
   const url = "/api/v1/leaderboard";
@@ -414,7 +414,7 @@ test("both ingestion paths reject malformed or unreconciled weapon breakdowns be
   expect(await db.$count(matches)).toBe(0);
 });
 
-test("host weapon totals settle once, and legacy reports only advance global and map counters", async () => {
+test("host weapon totals settle once, and reports without weapon stats only advance global and map counters", async () => {
   const { body, report, host, client } = await pair();
   expect((await report(host, withWeapons(body))).statusCode).toBe(202);
   expect(await db.$count(playerStats)).toBe(0);

@@ -6,7 +6,7 @@ export default function Privacy() {
     <h2>Account data</h2>
     <p>We store your username, email address, account creation time, Argon2id password hash
       and an optional EOS Product User ID (PUID). Your email is private. Your player ID,
-      username, rank, rating points and win-loss record are public.</p>
+      username, rank, ranked rating points and win-loss record are public.</p>
     <h2>Match data</h2>
     <p>Public match history includes opponent names and IDs, maps, results, scores, timestamps,
       duration, combat stats and rating changes. We use reports to calculate ratings
