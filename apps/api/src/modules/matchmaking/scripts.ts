@@ -8,9 +8,23 @@ local function remove(player)
   redis.call("ZREM", queue, player)
   redis.call("HDEL", meta, player)
 end
-if action == "leave" then
+local attempt = ARGV[9]
+local idle = '{"status":"idle","waitSec":0}'
+if action == "leave" and attempt == "" then
   remove(id)
-  return "{}"
+  return idle
+end
+if attempt ~= "" then
+  -- A timed-out join may still be waiting on Postgres when cancellation arrives.
+  local cancelled = "queue:cancelled:" .. id .. ":" .. attempt
+  if action == "leave" then
+    redis.call("SET", cancelled, "1", "EX", 120)
+    local raw = redis.call("HGET", meta, id)
+    if raw and cjson.decode(raw).attempt ~= attempt then return '{"status":"blocked"}' end
+    remove(id)
+  elseif redis.call("EXISTS", cancelled) == 1 then
+    return idle
+  end
 end
 
 local current = redis.call("GET", active(id))
@@ -18,8 +32,11 @@ if current then
   local ticket = redis.call("GET", "match:ticket:" .. current)
   if ticket then
     local t = cjson.decode(ticket)
-    -- A live EOS session
-    -- renews its lease on status polls without reviving released players.
+    if t.matchId ~= current or (id ~= t.host_id and id ~= t.client_id)
+        or (t.status ~= "ready" and t.status ~= "awaiting_host") then
+      return '{"status":"blocked"}'
+    end
+    -- Only participants polling a live session may renew its lease.
     if action == "poll" and t.status == "ready" then
       redis.call("EXPIRE", "match:ticket:" .. current, 600)
       for _, pid in ipairs({t.host_id, t.client_id}) do
@@ -30,6 +47,7 @@ if current then
   end
   redis.call("DEL", active(id))
 end
+if action == "leave" then return idle end
 local clock = redis.call("TIME")
 local now = clock[1]*1000 + math.floor(clock[2]/1000)
 local function read(player)
@@ -43,10 +61,10 @@ end
 local me = read(id)
 if action == "join" then
   me = me or {joinedAtMs=now, joinedUs=tonumber(clock[2])}
-  me.username, me.elo = ARGV[5], tonumber(ARGV[6])
+  me.username, me.elo, me.attempt = ARGV[5], tonumber(ARGV[6]), attempt
   redis.call("ZADD", queue, me.elo, id)
 elseif not me then
-  return '{"status":"idle","waitSec":0}'
+  return idle
 end
 me.lastSeenMs = now
 redis.call("HSET", meta, id, cjson.encode(me))

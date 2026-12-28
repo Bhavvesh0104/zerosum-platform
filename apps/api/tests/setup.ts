@@ -5,6 +5,7 @@ import { Client } from "pg";
 const local = "postgresql://zerosum:zerosum@127.0.0.1:5432/zerosum";
 Object.assign(process.env, {
   NODE_ENV: "test",
+  MIN_CLIENT_VERSION: "0.1.1",
   OIDC_ISSUER: "https://test.example.com",
   OIDC_AUDIENCE: "zerosum-eos",
   OIDC_PRIVATE_KEY: "",

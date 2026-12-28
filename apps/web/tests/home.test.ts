@@ -38,3 +38,15 @@ it("includes the project email on the privacy page", () => {
   const privacy = renderToStaticMarkup(createElement(Privacy));
   expect(privacy).toContain('href="mailto:zerosumplatform@gmail.com"');
 });
+
+it("links the Windows label to the matching release asset", () => {
+  expect(html).toContain("Download for Windows <small>(v0.1.1)</small>");
+  expect(html).toContain("/zerosum-releases/releases/download/v0.1.1/ZeroSum-Win64-v0.1.1.zip");
+});
+
+it("directs older players to the existing Windows download without a duplicate link", () => {
+  expect(html).toContain("<strong>Patch v0.1.1 is live.</strong> Running an older build? Update now to keep playing.");
+  expect(html.slice(html.indexOf("<aside"), html.indexOf("</aside>"))).not.toContain("href=");
+  expect(html).toContain('aria-label="Dismiss release notice"');
+  expect(html.indexOf("Dismiss release notice")).toBeLessThan(html.indexOf("Download for Windows"));
+});

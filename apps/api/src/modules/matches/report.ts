@@ -64,7 +64,9 @@ elseif first == 1 or id ~= t.host_id or now-host.submittedAtMs < tonumber(ARGV[3
   return "waiting"
 end
 t.status = "finalizing"
-t.decision = {host=host, forfeit=not clientRaw, hostId=t.host_id, clientId=t.client_id}
+-- Missing confirmation must never turn the host's own recorded loss into a victory.
+local conceded = host.result == "win" and host.winnerId == t.client_id
+t.decision = {host=host, forfeit=not clientRaw and not conceded, hostId=t.host_id, clientId=t.client_id}
 redis.call("SET", KEYS[1], cjson.encode(t), "KEEPTTL")
 return cjson.encode(t.decision)
 `;
@@ -102,13 +104,13 @@ export async function reportMatch(matchId: string, id: string, summary: Summary,
   } = JSON.parse(String(response));
   const { host, client, forfeit, hostId, clientId } = decision;
   if (client) {
-    log.warn({ matchId, host, client }, "Disputed ranked match");
+    log.warn("Disputed ranked match");
     return disputed;
   }
   const result = await commitMatchResult(matchId, forfeit ? {
     ...host, result: "forfeit", winnerId: hostId, loserId: clientId,
     metadata: { forfeitReason: "opponent_no_report" },
   } : host, log);
-  await redis.eval(complete, 1, ticket).catch(() => log.warn({ matchId }, "Ticket cleanup failed"));
+  await redis.eval(complete, 1, ticket).catch(() => log.warn("Ticket cleanup failed"));
   return { code: result.created ? 201 : 200, body: result.match };
 }

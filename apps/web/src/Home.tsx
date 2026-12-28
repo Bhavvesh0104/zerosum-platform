@@ -59,6 +59,37 @@ const gun = (name: string) =>
 export const still = (name: string) =>
   "/media/maps/" + name.toLowerCase() + "/hero_still.webp";
 
+const dismissalKey = "zerosum.release.v0.1.1";
+
+function ReleaseNotice() {
+  const [dismissed, setDismissed] = useState(() => {
+    try {
+      return typeof window !== "undefined" && window.sessionStorage.getItem(dismissalKey) === "1";
+    } catch {
+      return false;
+    }
+  });
+  if (dismissed) return null;
+
+  function dismiss() {
+    setDismissed(true);
+    try {
+      window.sessionStorage.setItem(dismissalKey, "1");
+    } catch {
+      // Keep dismissal working when the browser blocks storage.
+    }
+  }
+
+  return (
+    <aside className="release-notice wrap" aria-label="Game update">
+      <p>
+        <strong>Patch v0.1.1 is live.</strong> Running an older build? Update now to keep playing.
+      </p>
+      <button type="button" aria-label="Dismiss release notice" onClick={dismiss}><X /></button>
+    </aside>
+  );
+}
+
 function MapFilm({ name }: { name: string }) {
   const film = useRef<HTMLVideoElement>(null);
   const [paused, setPaused] = useState(true);
@@ -130,6 +161,7 @@ export function Home({
   return (
     <>
       <section className="hero" style={{ "--arena": "url(" + still(activeMap) + ")" } as CSSProperties}>
+        <ReleaseNotice />
         <div className="stage wrap">
           <div className="pitch">
             <h1><img src="/zerosum.png" alt="ZeroSum" width="880" height="168" /></h1>
@@ -138,11 +170,11 @@ export function Home({
               <a
                 className="primary"
                 href={
-                  releases + "/releases/latest/download/ZeroSum-Win64-v0.1.0.zip"
+                  releases + "/releases/download/v0.1.1/ZeroSum-Win64-v0.1.1.zip"
                 }
               >
                 <Download />
-                Download for Windows <small>(v0.1.0)</small>
+                Download for Windows <small>(v0.1.1)</small>
               </a>
               <button onClick={() => watch("/media/Ranked_Match_Showcase.mp4")}>
                 <Play fill="currentColor" />

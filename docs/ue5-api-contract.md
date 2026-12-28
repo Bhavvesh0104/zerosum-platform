@@ -2,6 +2,26 @@
 
 Use `https://zerosum-api-7eyn.onrender.com` directly over HTTPS. Send JSON bodies with `Content-Type: application/json`. Omit Content-Type on bodyless requests. The body limit is 16 KiB. Use the `/api/v1` prefix for all routes except health and `/.well-known/*`. Player and match IDs are UUID strings. UTC timestamps use ISO 8601. The optional `X-Request-Id` accepts 1 to 128 letters, digits, underscores, periods or hyphens.
 
+## Client version
+
+Send `X-Client-Version: 0.1.1` on every game request. Use three decimal integers without a prefix, suffix or leading zeros. The API compares each component numerically against `MIN_CLIENT_VERSION` (default `0.1.1`), so `0.1.10` follows `0.1.9`.
+
+The check covers auth requests with `X-Client-Type: ue5`, every `/ranked` route and `POST /matches/:matchId/report`. It applies even when the client already has an access token. Browser auth and HMAC-signed `POST /matches` skip the check.
+
+A missing, malformed or older version returns HTTP 426. Stop ranked polling and report retries, clear the local assignment and show `error.message`.
+
+```json
+{
+  "error": {
+    "code": "CLIENT_UPDATE_REQUIRED",
+    "message": "Update ZeroSum to version 0.1.1 or later to play.",
+    "minClientVersion": "0.1.1",
+    "downloadUrl": "https://zerosum-platform.pages.dev/",
+    "requestId": "example"
+  }
+}
+```
+
 ## Startup checks
 
 - On boot, issue a non-blocking `GET /health/live` with a 45-second timeout. It returns 200 with `status: "ok"`.
@@ -67,15 +87,17 @@ Public metadata at `GET /.well-known/openid-configuration` advertises the issuer
 
 Ranked matches are best of three, first to two wins. Each round ends at five kills or 3:00 (`rules.timeLimitSec = 180`).
 
-Use the **ZeroSum accessToken** on every ranked call. POST `/ranked/queue` without a body and poll GET `/ranked/status` every 2 to 3 seconds. Queue entries go stale after 30 seconds by default. Continue polling during play to renew the ready ticket's 600-second lease. The queue and status endpoints both return 200. The fields depend on the queue state.
+Use the **ZeroSum accessToken** on every ranked call. Generate a fresh hyphenated GUID for each search. POST `{attemptId}` to `/ranked/queue` and poll `GET /ranked/status` every 2 to 3 seconds. Queue entries go stale after 30 seconds by default. Continue polling during play to renew the ready ticket's 600-second lease. The queue and status endpoints both return 200. The fields depend on the queue state.
 
 - `{status,waitSec}` for `idle` or `queued`.
-- `{status,matchId,opponent:{id,username,eloRating},mapName,rules}` for `matched_host` or `matched_client`.
-- The same ticket fields plus `eosJoinCode` for `ready`.
+- `{status,role,matchId,opponent:{id,username,eloRating},mapName,rules}` for `matched_host` or `matched_client`.
+- The same ticket fields plus `eosJoinCode` for `ready`. On both matched and ready tickets, `role` identifies the caller as `host` or `client`.
 
-The assigned host creates the lobby and POSTs `{matchId,eosJoinCode}` to `/ranked/session`. The code is six uppercase ASCII letters or digits. Success returns 200 with `{status:"ready",matchId,eosJoinCode}`. Wait for the ready state before joining. Store your host or client role locally.
+The assigned host creates the lobby and POSTs `{matchId,eosJoinCode}` to `/ranked/session`. The code is six uppercase ASCII letters or digits. Success returns 200 with `{status:"ready",matchId,eosJoinCode}`. Wait for the ready state before joining.
 
-DELETE `/ranked/queue` cancels queueing (204) and leaves an already paired match intact.
+Send the same `{attemptId}` on `DELETE /ranked/queue`. The API returns 200 with `idle` or the existing assignment in one atomic operation. It neither pairs players nor renews the lease. Valkey blocks delayed joins for that attempt for 120 seconds. A different queued attempt or an unavailable assignment returns 409. Retry transport failures before confirming cancellation.
+
+POST and DELETE also accept an empty body or `{}` with the version header. DELETE without an attempt ID returns 204 on success and leaves an existing pairing intact.
 
 ## Match reports
 
@@ -111,7 +133,7 @@ Only trusted servers may POST `/matches` with this same schema, optional `mode` 
 
 ### Peer report responses
 
-- HTTP 202 carries `{status:"awaiting_peer",graceWindowMs}`. Retry the unchanged report. Only the host can finalize a missing-peer forfeit after the grace window. The API keeps each participant's first report unchanged.
+- HTTP 202 carries `{status:"awaiting_peer",graceWindowMs}`. Retry the unchanged report. Only a host retry can finalize after the grace window without a peer report. A host-reported client win stands in that case. Otherwise the API records a forfeit against the absent client. The API keeps each participant's first report unchanged.
 - HTTP 409 with `{status:"disputed"}` ends the match without a rating change.
 - HTTP 201 or a replayed 200 returns the stored match with `id`, `idempotencyKey` (ticket ID), `playerAId`, `playerBId`, `winnerId`, `mode`, `result`, both scores, map name, duration, metadata and `playedAt`. Fetch the profile again for updated ratings.
 

@@ -6,6 +6,7 @@ import { db } from "../../db/client.js";
 import { players } from "../../db/schema.js";
 import { env } from "../../env.js";
 import { redis } from "../../lib/redis.js";
+import { requireClientVersion } from "../../middleware/client-version.js";
 import { ApiError } from "../../middleware/errors.js";
 import { authenticate } from "../auth/tokens.js";
 import { mapPool, rules } from "../config/ranked.js";
@@ -17,20 +18,25 @@ type Ticket = {
   mapName: string; rules: typeof rules; status: string; eosJoinCode?: string;
 };
 
-async function queue(id: string, action: "join" | "poll" | "leave") {
+// FGuid prints Windows GUID memory as four words, without RFC version/variant ordering.
+const attempt = z.strictObject({ attemptId: z.guid().toLowerCase().optional() }).optional();
+
+async function queue(id: string, action: "join" | "poll" | "leave", attemptId = "") {
   const [player] = action === "join" ? await db.select({
     username: players.username, elo: players.eloRating,
   }).from(players).where(eq(players.id, id)) : [];
   if (action === "join" && !player) throw new ApiError(404, "NOT_FOUND", "Player not found");
   const raw = await redis.eval(queueScript, 2, "queue:ranked", "queue:ranked:meta",
     id, action, randomUUID(), env.QUEUE_HEARTBEAT_TTL_MS, player?.username ?? "", player?.elo ?? 0,
-    mapPool[randomInt(mapPool.length)]!, JSON.stringify(rules));
+    mapPool[randomInt(mapPool.length)]!, JSON.stringify(rules), attemptId);
   const state: Ticket | { status: "idle" | "queued"; waitSec: number } = JSON.parse(String(raw));
+  if (state.status === "blocked") throw new ApiError(409, "CONFLICT", "Assignment unavailable");
   if (!("matchId" in state)) return state;
   const host = state.host_id === id;
   const ready = state.status === "ready";
   return {
     status: ready ? "ready" : host ? "matched_host" : "matched_client",
+    role: host ? "host" : "client",
     matchId: state.matchId, opponent: host ? state.client : state.host,
     mapName: state.mapName, rules: state.rules, eosJoinCode: ready ? state.eosJoinCode : undefined,
   };
@@ -38,10 +44,14 @@ async function queue(id: string, action: "join" | "poll" | "leave") {
 
 export async function rankedRoutes(app: FastifyInstance) {
   app.addHook("onRequest", async (_req, reply) => { reply.header("Cache-Control", "no-store"); });
-  app.post("/queue", async req => queue(await authenticate(req.headers.authorization), "join"));
+  app.addHook("onRequest", requireClientVersion);
+  app.post("/queue", async req => queue(await authenticate(req.headers.authorization), "join", attempt.parse(req.body)?.attemptId));
   app.get("/status", async req => queue(await authenticate(req.headers.authorization), "poll"));
   app.delete("/queue", async (req, reply) => {
-    await queue(await authenticate(req.headers.authorization), "leave");
+    const id = await authenticate(req.headers.authorization);
+    const attemptId = attempt.parse(req.body)?.attemptId;
+    const state = await queue(id, "leave", attemptId);
+    if (attemptId) return state;
     return reply.code(204).send();
   });
   app.post("/session", async req => {

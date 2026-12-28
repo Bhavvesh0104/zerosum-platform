@@ -3,20 +3,22 @@
 ZeroSum is a 1v1 tactical FPS built in Unreal Engine 5.5. The game and React dashboard share accounts, ranked rules and player history. Fastify handles matchmaking and match telemetry. Valkey holds the queue and live leaderboard. PostgreSQL stores results and ratings.
 
 - [Live dashboard at zerosum-platform.pages.dev](https://zerosum-platform.pages.dev/) on Cloudflare Pages
-- [Game releases](https://github.com/Bhavvesh0104/zerosum-releases) | [Windows Shipping v0.1.0](https://github.com/Bhavvesh0104/zerosum-releases/releases/tag/v0.1.0)
+- [Game releases](https://github.com/Bhavvesh0104/zerosum-releases) | [Windows Shipping v0.1.1](https://github.com/Bhavvesh0104/zerosum-releases/releases/tag/v0.1.1)
 - [API readiness at zerosum-api-7eyn.onrender.com/health/ready](https://zerosum-api-7eyn.onrender.com/health/ready) on Render in Singapore. The first request after idle may take 30 to 50 seconds on the free tier.
 - [Architecture and measurements](ARCHITECTURE.md) | [UE5.5 HTTP contract](docs/ue5-api-contract.md)
 
 ## Windows client and local development
 
-[zerosum-releases](https://github.com/Bhavvesh0104/zerosum-releases) hosts the Unreal Engine 5.5 Windows Shipping builds. [Download v0.1.0 for Windows](https://github.com/Bhavvesh0104/zerosum-releases/releases/latest/download/ZeroSum-Win64-v0.1.0.zip) to play. The client is preconfigured for the [live production platform](https://zerosum-platform.pages.dev/).
+[zerosum-releases](https://github.com/Bhavvesh0104/zerosum-releases) hosts the Unreal Engine 5.5 Windows Shipping builds. [Download v0.1.1 for Windows](https://github.com/Bhavvesh0104/zerosum-releases/releases/download/v0.1.1/ZeroSum-Win64-v0.1.1.zip) to play. The client is preconfigured for the [live production platform](https://zerosum-platform.pages.dev/).
+
+The game sends `X-Client-Version: 0.1.1` with every API request. The API checks the minimum version on UE5 auth, ranked matchmaking and client reports. A missing, malformed or older version returns HTTP 426 with an update message and a download link. Browser sign-in and dedicated server submissions skip this check.
 
 Clone this repository to run the web frontend, Fastify API, PostgreSQL, Valkey and tests locally. The client source is private because it contains third-party assets and EOS credentials. You cannot rebuild the packaged client from this repository or point it at a self-hosted backend.
 
 ## How a ranked match works
 
-1. Fastify authenticates the player. One atomic Valkey Lua script checks heartbeats, widens the rating window as players wait, removes both players from the queue, and creates a match ticket. The assigned host publishes an Epic Online Services (EOS) join code.
-2. Both clients report the outcome with Bearer tokens. The game binary never embeds the HMAC signing secret. Conflicting reports leave ratings unchanged. If the other player never reports, the host can finalize a forfeit by retrying after a 15-second grace window. Dedicated servers use a separate HMAC-signed ingestion path.
+1. Fastify authenticates the player. One atomic Valkey Lua script checks heartbeats, widens the rating window as players wait, removes both players from the queue, and creates a match ticket. A cancellation that arrives after pairing returns the assignment. The assigned host publishes an Epic Online Services (EOS) join code.
+2. Both clients report the outcome with Bearer tokens. The game binary never embeds the HMAC signing secret. Conflicting reports leave ratings unchanged. If the client never reports, the host can retry after 15 seconds. The API keeps a client win that the host reported. Otherwise it records a client forfeit. Dedicated servers use a separate HMAC-signed ingestion path.
 3. Drizzle locks players in deterministic UUID order inside a PostgreSQL transaction protected by an idempotency key. Rating changes depend on rank, round margin and a limited adjustment for kills. Normal transfers conserve ranked rating points. A forfeit costs the leaver up to 8 extra points.
 4. Valkey sorted sets supply global ranks and player counts. PostgreSQL supplies player details and handles fallback reads. Match history uses `(played_at, id)` keyset pagination.
 
@@ -81,7 +83,7 @@ Integration tests isolate writes to `zerosum_test` and Valkey DB 15.
 | Neon | Supply the pooled PostgreSQL URL as `DATABASE_URL` and the direct URL as `DATABASE_DIRECT_URL` for migrations. Run `pnpm db:migrate` against the target environment before starting the API. |
 | Upstash | Supply the TLS Redis connection string as `REDIS_URL` (`rediss://`). |
 | EOS and email on Render | Set `OIDC_ISSUER` to the HTTPS API origin, `OIDC_AUDIENCE=zerosum-eos`, secret `OIDC_PRIVATE_KEY` to a persistent RSA PEM, secret `BREVO_API_KEY` and verified `BREVO_SENDER_EMAIL`. See [.env.example](.env.example) and [Epic setup](docs/ue5-api-contract.md#eos-connect-identity). Pause match writes through the Stage 1 migration and API cutover. |
-| Render | Build from repository root using `apps/api/Dockerfile`. Set datastore URLs, independent 32+ char `JWT_SECRET`, `HMAC_SECRET`, and `PROXY_SHARED_SECRET`, plus `NODE_ENV=production`, `HOST=0.0.0.0`, `COOKIE_SAME_SITE=lax`, `TRUST_PROXY_HOPS=1`, and `CORS_ORIGIN` set to the exact HTTPS Pages origin (no trailing slash). Use Render's injected `PORT`. |
+| Render | Build from repository root using `apps/api/Dockerfile`. Set datastore URLs, independent 32+ char `JWT_SECRET`, `HMAC_SECRET`, and `PROXY_SHARED_SECRET`, plus `NODE_ENV=production`, `HOST=0.0.0.0`, `MIN_CLIENT_VERSION=0.1.1`, `COOKIE_SAME_SITE=lax`, `TRUST_PROXY_HOPS=1`, and `CORS_ORIGIN` set to the exact HTTPS Pages origin (no trailing slash). Use Render's injected `PORT`. |
 | Cloudflare Pages | Set root directory to `apps/web`, build command to `pnpm build`, output directory to `dist`, and include sibling `functions/`. Set runtime variable `API_ORIGIN` to the Render origin (no path), runtime secret `PROXY_SHARED_SECRET` matching Render, and build-time `VITE_PRIVACY_CONTACT_EMAIL` for `/privacy`. Leave `VITE_API_BASE_URL` unset. |
 
 Keep `TRUST_PROXY_HOPS=0` (default) when exposing Fastify directly. Cloudflare Pages Functions strip caller-supplied attribution headers and forward `CF-Connecting-IP` with `PROXY_SHARED_SECRET` for authentication. Fastify falls back to the request IP if the headers are missing or invalid. Never expose secrets through `VITE_*` variables.

@@ -26,7 +26,7 @@ afterAll(async () => {
 
 const account = { username: "Tester", email: "tester@example.com", password: "example-password" };
 const credentials = { identifier: account.username, password: account.password };
-const ue = { "x-client-type": "ue5" };
+const ue = { "x-client-type": "ue5", "x-client-version": "0.1.1" };
 const bearer = (token: string) => ({ authorization: "Bearer " + token });
 const post = (path: string, payload?: object, headers: Record<string, string> = {}) => app.inject({
   method: "POST", url: "/api/v1/auth/" + path, payload, headers: { ...headers, "x-forwarded-for": "192.0.2." + ip },
@@ -92,7 +92,7 @@ test("discovery publishes only public RSA parameters, and signed subjects are EO
     expect(payload.exp! - payload.iat!).toBe(300);
     expect(payload).not.toHaveProperty("email");
     for (const path of ["ranked/queue", "matches/" + randomUUID() + "/report", "auth/oidc/token"]) {
-      expect((await app.inject({ method: "POST", url: "/api/v1/" + path, headers: bearer(idToken) })).statusCode).toBe(401);
+      expect((await app.inject({ method: "POST", url: "/api/v1/" + path, headers: { ...ue, ...bearer(idToken) } })).statusCode).toBe(401);
     }
   }
 });

@@ -152,6 +152,24 @@ footer :is(a, button):hover,
   background: #181921;
   padding: 86px 0 38px;
 }
+.release-notice {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  padding-left: 16px;
+  background: rgb(15 20 29 / 92%);
+  font-size: 14px;
+}
+.release-notice p { margin: 9px 0; text-wrap: balance; }
+.release-notice strong { color: var(--cyan); white-space: nowrap; }
+.release-notice button {
+  flex: 0 0 44px;
+  min-height: 44px;
+  margin-left: auto;
+}
+.release-notice button:hover { color: var(--cyan); }
+.release-notice :focus-visible { outline: 2px solid var(--cyan); }
+.release-notice button:focus-visible { outline-offset: -3px; }
 .hero:before,
 .scene:before {
   content: "";

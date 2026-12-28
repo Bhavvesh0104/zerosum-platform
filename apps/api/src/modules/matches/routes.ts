@@ -1,6 +1,7 @@
 import type { FastifyInstance } from "fastify";
 import { z } from "zod";
 import { benchmarkEnabled } from "../../env.js";
+import { requireClientVersion } from "../../middleware/client-version.js";
 import { ApiError } from "../../middleware/errors.js";
 import { verifyHmac } from "../../middleware/hmac.js";
 import { authenticate } from "../auth/tokens.js";
@@ -28,7 +29,7 @@ export async function matchRoutes(app: FastifyInstance) {
     });
   });
 
-  app.post("/matches/:matchId/report", async (req, reply) => {
+  app.post("/matches/:matchId/report", { onRequest: requireClientVersion }, async (req, reply) => {
     const id = await authenticate(req.headers.authorization);
     const { matchId } = z.strictObject({ matchId: z.uuid().toLowerCase() }).parse(req.params);
     const result = await reportMatch(matchId, id, reportSchema.parse(req.body), req.log);

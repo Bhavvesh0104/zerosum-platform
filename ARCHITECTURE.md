@@ -81,6 +81,12 @@ erDiagram
     }
 ```
 
+## Game versions
+
+Fastify checks `X-Client-Version` against `MIN_CLIENT_VERSION` (default `0.1.1`) before parsing ranked requests and client reports. Auth requests trigger the check only with `X-Client-Type: ue5`. Browser auth and HMAC submissions need no version. The API compares major, minor and patch as integers. Missing, malformed and older versions receive HTTP 426 even with a valid token.
+
+Clients supply the header, so it cannot prove which binary they run. The ranked `configVersion` identifies rule data independently of the game version.
+
 ## Identity and email
 
 The [UE contract](docs/ue5-api-contract.md) lists the routes and Epic registration fields. Only HS256 access JWTs authorize player APIs. POST `/api/v1/auth/oidc/token` and `/api/v1/auth/oidc/guest` issue five-minute RS256 EOS Connect ID tokens. EOS verifies them against `/.well-known/jwks.json`. The API assigns each guest a random subject without writing to the database. Set `OIDC_ISSUER`, `OIDC_AUDIENCE` and a persistent secret `OIDC_PRIVATE_KEY` on Render. Replacing the key changes the published kid and can interrupt outstanding logins while EOS caches keys.
@@ -149,7 +155,9 @@ Both ingestion paths reserve `metadata.eloBreakdown` for the model identifier, p
 
 ## Queue and EOS
 
-All four ranked endpoints require an access JWT. The API reads the joining player's name and rating from PostgreSQL. One Valkey Lua invocation handles active-match lookup, enqueue or heartbeat, opponent selection, both removals and publication of the ticket and two active pointers. Other requests cannot run between these operations. Queue cancellation removes only the caller's sorted-set and hash entries.
+All four ranked endpoints require an access JWT. The API reads the joining player's name and rating from PostgreSQL. One Valkey Lua invocation handles active-match lookup, enqueue or heartbeat, opponent selection, both removals and publication of the ticket and two active pointers. Other requests cannot run between these operations. The script returns the caller's role on matched and ready tickets.
+
+The game sends a fresh `attemptId` for each search and reuses it for cancellation. Valkey remembers the cancellation for 120 seconds to block a delayed join. A cancellation removes only the matching queue entry or returns the existing assignment without renewing its lease. A different queued attempt or an unavailable assignment returns 409.
 
 The queue uses `queue:ranked` for rating and `queue:ranked:meta` for timestamps and display data. The script measures time in Valkey, discards candidates silent for over 30 seconds, and selects the closest eligible opponent by rating, breaking ties by queue age. The longer of the two waits determines the maximum rating gap. It starts at 100, widens to 250 at 10 seconds and 500 at 20 seconds, and becomes unrestricted at 30 seconds. Joins and polls scan the full queue atomically, so script time grows linearly with queue size. These scripts assume a single Redis keyspace on one shard.
 
@@ -163,9 +171,9 @@ Keep the HMAC key on trusted services. The dedicated server or simulator signs t
 
 ### EOS listen server
 
-Each JWT subject must be on the ticket, and both reported player IDs and the map must match it. The first report per player is immutable in a 300-second Redis hash. One atomic script compares result, winner ID and both scores. Agreement uses host combat statistics. Disagreement closes the ticket as disputed, logs both sanitized reports and skips the database write.
+Each JWT subject must be on the ticket, and both reported player IDs and the map must match it. The first report per player is immutable in a 300-second Redis hash. One atomic script compares result, winner ID and both scores. Agreement uses host combat statistics. If reports disagree, the API marks the ticket disputed, logs a warning and skips the database write.
 
-The API returns 202 while it waits for the other report. After the 15-second grace window, only a host retry can finalize a forfeit for a missing peer. The decision is frozen on the ticket so retries can recover a failed database commit. No API process timer is required.
+The API returns 202 while it waits for the other report. If the client stays silent for 15 seconds after the first host report, only the host can settle by retrying. The API preserves a client win in the host report. Otherwise the client forfeits. The decision is frozen on the ticket so retries can recover a failed database commit. No API process timer is required.
 
 ### Anti-cheat limits
 

@@ -7,6 +7,7 @@ import { db } from "../../db/client.js";
 import { players, refreshTokens } from "../../db/schema.js";
 import { env } from "../../env.js";
 import { leaderboardKey, rebuildLeaderboardFromDb, redis } from "../../lib/redis.js";
+import { requireClientVersion } from "../../middleware/client-version.js";
 import { ApiError } from "../../middleware/errors.js";
 import { authenticate, consume, identity, issue, maxAge } from "./tokens.js";
 import { oidcRoutes } from "./oidc.js";
@@ -64,6 +65,7 @@ export async function authRoutes(app: FastifyInstance, { mailer }: { mailer: Mai
     if (req.headers.origin !== undefined && req.headers.origin !== env.CORS_ORIGIN) {
       throw new ApiError(403, "FORBIDDEN", "Origin denied");
     }
+    if (ue5(req)) return requireClientVersion(req, reply);
   });
   const config = { rateLimit: { max: env.NODE_ENV === "test" ? 1000 : 10, timeWindow: "1 minute" } };
   app.register(oidcRoutes, { prefix: "/oidc" });

@@ -3,7 +3,10 @@ import { z } from "zod";
 const postgres = z.url({ protocol: /^postgres(ql)?$/ }).refine(url => !!new URL(url).hostname);
 const secret = z.string().trim().min(32);
 const optional = (schema: z.ZodType<string>) => z.preprocess(value => value === "" ? undefined : value, schema.optional());
+export const clientVersion = z.string().regex(/^(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)$/)
+  .refine(value => value.split(".").every(part => Number.isSafeInteger(Number(part))));
 const config = z.object({
+  MIN_CLIENT_VERSION: clientVersion.default("0.1.1"),
   TRUST_PROXY_HOPS: z.coerce.number().int().min(0).max(5).default(0),
   PROXY_SHARED_SECRET: z.preprocess(value => value === "" ? undefined : value, secret.optional()),
   HOST: z.string().trim().min(1).default("127.0.0.1"),
