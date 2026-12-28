@@ -1,6 +1,8 @@
 import { afterEach, expect, it, vi } from "vitest";
 import { createClient } from "../src/api";
 
+import { headshotBoard } from "../src/Leaderboard";
+
 afterEach(() => vi.unstubAllGlobals());
 
 const session = (accessToken: string) => Response.json({ accessToken, player: { id: "one" } });
@@ -99,4 +101,77 @@ it("uses the private profile and never replays an invalid 2FA code on refresh", 
   await client.twoFactor(true, { code: "001234" });
   expect(fetcher).toHaveBeenLastCalledWith("/api/v1/auth/2fa/confirm",
     expect.objectContaining({ body: JSON.stringify({ enabled: true, code: "001234" }) }));
+});
+
+it("sends the server filters and page offset without losing the session", async () => {
+  const fetcher = vi.fn().mockResolvedValueOnce(session("token"))
+    .mockResolvedValueOnce(Response.json({ items: [], totalPlayers: 0 }));
+  vi.stubGlobal("fetch", fetcher);
+  const client = createClient();
+  await client.refresh();
+  const filters = "sort=winRate&map=L_Eden&weapon=AK103&search=abc";
+  await client.leaderboard(50, undefined, filters);
+  expect(fetcher).toHaveBeenLastCalledWith("/api/v1/leaderboard?limit=50&offset=50&" + filters,
+    expect.objectContaining({ headers: { Authorization: "Bearer token" } }));
+});
+
+it("ranks HS percentages across pages, including zero kills and the signed-in standing", async () => {
+  const items = Array.from({ length: 50 }, (_, i) => ({ id: String(i), kills: i, headshots: 0 }));
+  const currentPlayer = { id: "50", kills: 3, headshots: 2 };
+  const fetcher = vi.fn().mockResolvedValueOnce(Response.json({ items, currentPlayer, totalPlayers: 51 }))
+    .mockResolvedValueOnce(Response.json({ items: [currentPlayer], totalPlayers: 51 }));
+  vi.stubGlobal("fetch", fetcher);
+  const signal = new AbortController().signal;
+  const result = await headshotBoard(createClient(), "sort=hs&map=L_Eden", signal);
+  expect(result.items[0]).toEqual({ ...currentPlayer, rank: 1 });
+  expect(result.currentPlayer).toEqual(result.items[0]);
+  expect(fetcher).toHaveBeenLastCalledWith("/api/v1/leaderboard?limit=50&offset=50&sort=kd&map=L_Eden",
+    expect.objectContaining({ signal }));
+});
+
+it("does not show partial HS standings for an oversized pool", async () => {
+  vi.stubGlobal("fetch", async () => Response.json({ items: [], totalPlayers: 1001 }));
+  await expect(headshotBoard(createClient(), "sort=hs", new AbortController().signal)).rejects.toThrow("1,000");
+});
+
+it("skips password login when an in-flight restore succeeds", async () => {
+  const restore = Promise.withResolvers<Response>();
+  const fetcher = vi.fn().mockReturnValueOnce(restore.promise);
+  vi.stubGlobal("fetch", fetcher);
+  const client = createClient();
+  const pending = client.refresh();
+  const login = client.signIn({ identifier: "one", password: "test" });
+  restore.resolve(session("restored"));
+  await Promise.all([pending, login]);
+  expect(client.player()?.id).toBe("one");
+  expect(fetcher).toHaveBeenCalledTimes(1);
+});
+
+it("keeps fresh 2FA verification when the pending restore finds no session", async () => {
+  const restore = Promise.withResolvers<Response>();
+  const fetcher = vi.fn().mockReturnValueOnce(restore.promise)
+    .mockResolvedValueOnce(Response.json({ challengeId: "fresh" }, { status: 202 }))
+    .mockResolvedValueOnce(session("verified"));
+  vi.stubGlobal("fetch", fetcher);
+  const client = createClient();
+  const pending = client.refresh();
+  const login = client.signIn({ identifier: "one", password: "test" });
+  restore.resolve(new Response(null, { status: 204 }));
+  await pending;
+  expect(await login).toBe("fresh");
+  expect(client.player()).toBeUndefined();
+  await client.verify("fresh", "012345");
+  expect(client.player()?.id).toBe("one");
+  expect(fetcher).toHaveBeenCalledTimes(3);
+});
+
+it("does not send login credentials when an overlapping restore fails", async () => {
+  const fetcher = vi.fn().mockResolvedValueOnce(new Response(null, { status: 503 }));
+  vi.stubGlobal("fetch", fetcher);
+  const client = createClient();
+  const pending = client.refresh();
+  const login = client.signIn({ identifier: "one", password: "test" });
+  await Promise.all([expect(pending).rejects.toMatchObject({ status: 503 }),
+    expect(login).rejects.toMatchObject({ status: 503 })]);
+  expect(fetcher).toHaveBeenCalledTimes(1);
 });

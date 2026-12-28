@@ -1,15 +1,13 @@
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useState } from "react";
 import { Link, useSearchParams } from "react-router-dom";
 import { useQuery } from "@tanstack/react-query";
 import { get, type Client, type Config, type Standing } from "./api";
+import { ChevronDown, ChevronLeft, ChevronRight, Search } from "./Icons";
 
 export const percent = (n: number, total: number) => total && n ? (100 * n / total).toFixed(1) + "%" : "0%";
 
 export function Loading() {
-  return <div role="status" className="grid gap-2 py-6 motion-safe:animate-pulse">
-    <span className="sr-only">Loading…</span>
-    {Array.from({ length: 6 }, (_, i) => <div className="h-12 bg-white/5" key={i} />)}
-  </div>;
+  return <p role="status" className="loading">Loading...</p>;
 }
 
 export function Failure({ error, retry }: { error: Error; retry: () => void }) {
@@ -26,34 +24,48 @@ export function useConfig() {
 export function Filter({ label, value, options, change }: {
   label: string; value: string; options: Record<string, string>; change: (value: string) => void;
 }) {
-  const ref = useRef<HTMLDivElement>(null);
-  const [open, setOpen] = useState(false);
-  function close() {
-    setOpen(false);
-    ref.current?.querySelector("button")?.focus();
-  }
-  return <div className="filter" ref={ref}
-    onBlur={e => { if (!e.currentTarget.contains(e.relatedTarget)) setOpen(false); }}
-    onKeyDown={e => { if (e.key === "Escape") close(); }}>
-    <button aria-expanded={open} onClick={() => setOpen(!open)}>{label}: {options[value]} <span>⌄</span></button>
-    {open && <div className="options">
-      {Object.entries(options).map(([key, name]) => <button key={key} aria-pressed={key === value}
-        onClick={() => { change(key); close(); }}>{name}</button>)}
-    </div>}
-  </div>;
+  return <label>{label}
+    <select value={value} onChange={event => change(event.target.value)}>
+      {Object.entries(options).map(([key, name]) => <option key={key} value={key}>{name}</option>)}
+    </select>
+  </label>;
 }
 
 function Row({ player, self }: { player: Standing; self: boolean }) {
   const { rank, username, id, eloRating, wins, losses } = player;
-  return <tr className={self ? "self" : ""}>
-    <td>#{rank}</td>
-    <td><Link to={"/players/" + id}>{username}</Link></td>
-    <td className="rating">{eloRating} PTS</td>
-    <td>{player.kd?.toFixed(2) ?? "-"}</td>
-    <td>{percent(player.headshots ?? 0, player.kills ?? 0)}</td>
-    <td>{wins}-{losses}</td>
-    <td>{percent(wins, wins + losses)}</td>
-  </tr>;
+  return <Link className={self ? "entry self" : "entry"} to={"/players/" + id}>
+    <b>#{rank}</b>
+    <strong title={username}>{username}</strong>
+    <b>{eloRating} PTS</b>
+    <span>{player.kd?.toFixed(2) ?? "-"}</span>
+    <span>{percent(player.headshots ?? 0, player.kills ?? 0)}</span>
+    <span>{wins}-{losses}</span>
+    <span>{percent(wins, wins + losses)}</span>
+  </Link>;
+}
+
+const sorts = { "": "Rating", kd: "K/D", hs: "HS Kills %", winRate: "Win %" };
+const ratio = (row: Standing) => row.kills ? (row.headshots ?? 0) / row.kills : 0;
+
+// The API's K/D order selects the same five-game pool and includes both counts.
+// Never present a single page sorted in isolation as the overall leaderboard.
+export async function headshotBoard(client: Client, query: string, signal: AbortSignal) {
+  const filters = new URLSearchParams(query);
+  filters.set("sort", "kd");
+  const load = (offset: number) => client.leaderboard(offset, signal, filters.toString());
+  const first = await load(0);
+  if (first.totalPlayers > 1000) {
+    throw new Error("HS Kills % sorting supports up to 1,000 players. Narrow the search or select a map or weapon.");
+  }
+  const rows = [...first.items];
+  for (let offset = 50; offset < first.totalPlayers; offset += 50) {
+    rows.push(...(await load(offset)).items);
+  }
+  if (new Set(rows.map(row => row.id)).size !== first.totalPlayers || rows.length !== first.totalPlayers) {
+    throw new Error("Standings changed during loading. Please retry.");
+  }
+  const items = rows.sort((a, b) => ratio(b) - ratio(a)).map((row, i) => ({ ...row, rank: i + 1 }));
+  return { items, totalPlayers: items.length, currentPlayer: items.find(row => row.id === first.currentPlayer?.id) };
 }
 
 export function Leaderboard({ client, userId }: { client: Client; userId?: string }) {
@@ -78,18 +90,20 @@ export function Leaderboard({ client, userId }: { client: Client; userId?: strin
   const maps = config.data?.mapPool ?? [];
   const weapons = Object.keys(config.data?.weapons ?? {});
   const filters = new URLSearchParams();
-  for (const [key, allowed] of Object.entries({ sort: ["kd", "winRate"], map: maps, weapon: weapons })) {
+  for (const [key, allowed] of Object.entries({ sort: Object.keys(sorts), map: maps, weapon: weapons })) {
     const value = params.get(key);
     if (value && allowed.includes(value)) filters.set(key, value);
   }
   const scoped = !!filters.size;
   if (filter.trim()) filters.set("search", filter.trim());
+  const hs = filters.get("sort") === "hs";
   const board = useQuery({
     enabled: !!config.data,
-    queryKey: ["ranked", "board", userId, offset, filters.toString()],
-    queryFn: ({ signal }) => client.leaderboard(offset, signal, filters.toString()),
+    queryKey: ["ranked", "board", userId, hs ? 0 : offset, filters.toString()],
+    queryFn: ({ signal }) => hs ? headshotBoard(client, filters.toString(), signal) : client.leaderboard(offset, signal, filters.toString()),
   });
-  const items = board.data?.items ?? [];
+  const rows = board.data?.items ?? [];
+  const items = hs ? rows.slice(offset, offset + 50) : rows;
   const current = board.data?.currentPlayer;
   const total = board.data?.totalPlayers ?? 0;
   function move(step: number) {
@@ -98,7 +112,6 @@ export function Leaderboard({ client, userId }: { client: Client; userId?: strin
   }
   if (config.error) return <Failure error={config.error} retry={config.refetch} />;
   if (!config.data) return <Loading />;
-  const { rules } = config.data;
   function change(key: string, value: string) {
     const next = new URLSearchParams(filters);
     if (value) next.set(key, value);
@@ -107,35 +120,39 @@ export function Leaderboard({ client, userId }: { client: Client; userId?: strin
   }
   return <>
     <h1>Global Leaderboard</h1>
-    <p>First to {rules.roundsToWin} rounds, {rules.killLimit} kills or {Math.floor(rules.timeLimitSec / 60)}:{String(rules.timeLimitSec % 60).padStart(2, "0")} per round</p>
-    <div className="toolbar">
-      <label className="search"><span className="sr-only">Filter player</span>
-        <input type="search" maxLength={32} value={search} placeholder="Filter player..." onChange={e => setSearch(e.target.value)} />
+    <p className="stats-note">
+      Compare global ranked standings by rating, K/D, HS Kills %, W-L record and win rate.
+      Filter by player, map or weapon, or click any player to see their full profile and stats.
+    </p>
+    <div className="filters">
+      <label className="search">Filter player
+        <div><Search /><input type="search" maxLength={32} value={search} placeholder="Username" onChange={e => setSearch(e.target.value)} /></div>
       </label>
-      <Filter label="Sort by" options={{ "": "Rating", kd: "K/D", winRate: "Win %" }}
+      <Filter label="Sort by" options={sorts}
         value={filters.get("sort") ?? ""} change={v => change("sort", v)} />
       <Filter label="Map" options={{ "": "All", ...Object.fromEntries(maps.map(m => [m, mapLabel(m)])) }}
         value={filters.get("map") ?? ""} change={v => change("map", v)} />
       <Filter label="Weapon" options={{ "": "All", ...Object.fromEntries(weapons.map(w => [w, weaponLabel(w)])) }}
         value={filters.get("weapon") ?? ""} change={v => change("weapon", v)} />
     </div>
-    {scoped && <small className="block mb-3">Requires 5 {filters.get("sort") === "winRate" ? "decided matches" : "games"} in this selection.</small>}
-    {current && <Link className="standing flex flex-wrap gap-3 items-center" to={"/players/" + current.id}>
-      <strong>Your Standing</strong><b>#{current.rank}</b><span className="ml-auto">{current.eloRating} PTS</span>
-      <span>{current.wins}-{current.losses}</span>
+    {scoped && <small className="qualification">Requires 5 {filters.get("sort") === "winRate" ? "decided matches" : "games"} in this selection.{hs && filter && " HS ranks reflect matching players."}</small>}
+    {current && <Link className="standing" to={"/players/" + current.id}>
+      Your Standing <b>#{current.rank}</b><strong>{current.eloRating} PTS</strong>
+      <span>{current.wins}-{current.losses}</span><ChevronRight />
     </Link>}
     {board.isPending ? <Loading /> : board.isError ? <Failure error={board.error} retry={board.refetch} /> :
-      items.length ? <div className="overflow-x-auto"><table className="board">
-        <thead><tr><th>Rank</th><th>Player</th><th>Rating{!filters.has("sort") && " ↓"}</th>
-          <th>K/D{filters.get("sort") === "kd" && " ↓"}</th><th>HS Kills %</th>
-          <th>W-L</th><th>Win %{filters.get("sort") === "winRate" && " ↓"}</th></tr></thead>
-        <tbody>{items.map(player => <Row key={player.id} player={player} self={userId === player.id} />)}</tbody>
-      </table></div> : <p className="empty">{filter ? "No players match your search." :
+      items.length ? <div className="board">
+        <div className="entry headings">
+          {["Rank", "Player", "Rating", "K/D", "HS Kills %", "W-L", "Win %"].map(label =>
+            <span key={label}>{label}{label === sorts[(filters.get("sort") ?? "") as keyof typeof sorts] && <ChevronDown />}</span>)}
+        </div>
+        {items.map(player => <Row key={player.id} player={player} self={userId === player.id} />)}
+      </div> : <p className="empty">{filter ? "No players match your search." :
         offset ? "No further players. Go back to the previous page." : filters.size ? "No qualifying players for these filters." : "No standings yet. Register to join the ladder."}</p>}
-    <div className="flex gap-2 items-center mt-5">
-      <small className="mr-auto">Page {offset / 50 + 1}{total ? ` of ${Math.ceil(total / 50)} (${total} players)` : ""}{items.length ? ` / ${filter ? "Results" : "Ranks"} ${offset + 1}-${offset + items.length}` : ""}</small>
-      <button disabled={!offset} onClick={() => move(-1)}>Prev</button>
-      <button disabled={offset + 50 >= total || offset + 50 > 2147483647} onClick={() => move(1)}>Next</button>
+    <div className="pagination">
+      <small>Page {offset / 50 + 1}{total ? ` of ${Math.ceil(total / 50)} (${total} player${total === 1 ? "" : "s"})` : ""}{items.length ? ` / ${filter ? "Results" : "Ranks"} ${offset + 1}-${offset + items.length}` : ""}</small>
+      <button disabled={!offset || board.isFetching} onClick={() => move(-1)}><ChevronLeft />Prev</button>
+      <button disabled={board.isFetching || offset + 50 >= total || offset + 50 > 2147483647} onClick={() => move(1)}>Next<ChevronRight /></button>
     </div>
   </>;
 }

@@ -3,6 +3,7 @@ import { useInfiniteQuery, useQuery } from "@tanstack/react-query";
 import { Link, useParams } from "react-router-dom";
 import { get, type HistoryPage, type Match, type Profile, type Split } from "./api";
 import { Failure, Filter, Loading, mapLabel, percent, useConfig, weaponLabel } from "./Leaderboard";
+import { ArrowLeft, ChevronDown } from "./Icons";
 
 function elapsed(time: string) {
   const minutes = Math.max(0, Math.floor((Date.now() - Date.parse(time)) / 60000));
@@ -19,17 +20,17 @@ function Game({ match: m, id }: { match: Match; id: string }) {
   const breakdown = m.eloBreakdown;
   const scores = [m.winnerScore, m.loserScore];
   const delta = (m.eloDelta > 0 ? "+" : "") + m.eloDelta + " PTS";
-  const tone = m.eloDelta > 0 ? "win" : m.eloDelta < 0 ? "loss" : "draw";
-  return <li>
+
+  return <li className={result}>
     <div className="game">
-      <b className={result}>{result}{m.result === "forfeit" && " (FF)"}</b>
+      <b>{result === "win" ? "Win" : result === "loss" ? "Loss" : "Draw"}{m.result === "forfeit" && " (FF)"}</b>
       <strong>{mapLabel(m.mapName)}</strong>
       <span>{(won ? scores : scores.reverse()).join("-")}</span>
-      <span className="truncate">vs <Link to={"/players/" + m.opponent.id}>{m.opponent.username}</Link></span>
+      <Link title={m.opponent.username} to={"/players/" + m.opponent.id}>vs {m.opponent.username}</Link>
       <span>{m.kills}K / {m.deaths}D ({percent(m.headshots, m.kills).replace(".0%", "%")} HS)</span>
-      {m.mode === "custom" ? <b>Custom</b> :
-        <button className={tone} aria-expanded={open} title="Rating details" onClick={() => setOpen(!open)}>
-          {delta} <span aria-hidden="true">{open ? "⌃" : "⌄"}</span>
+      {m.mode === "custom" ? <b className="custom">Custom</b> :
+        <button aria-expanded={open} title="Rating details" onClick={() => setOpen(!open)}>
+          {delta} <ChevronDown />
         </button>}
       <time dateTime={m.playedAt} title={new Date(m.playedAt).toLocaleString()}>{elapsed(m.playedAt)}</time>
     </div>
@@ -51,8 +52,8 @@ function Breakdown({ rows, weapon = false }: { rows: Split[]; weapon?: boolean }
   if (!rows.length) return <p className="empty">No {weapon ? "weapon" : "map"} stats recorded.</p>;
   return <div className="overflow-x-auto"><table>
     <thead><tr><th>{weapon ? "Weapon" : "Map"}</th><th>Games</th><th>W-L</th><th>Win %</th><th>K/D</th><th>HS Kills %</th></tr></thead>
-    <tbody>{rows.map(row => <tr key={row.weapon ?? row.mapName}>
-      <td>{row.weapon ? weaponLabel(row.weapon) : mapLabel(row.mapName ?? "")}</td>
+    <tbody>{rows.map(row => <tr key={row.weapon || row.mapName}>
+      <th scope="row">{row.weapon ? weaponLabel(row.weapon) : mapLabel(row.mapName ?? "")}</th>
       <td>{row.games}</td><td>{row.wins}-{row.losses}</td><td>{percent(row.winRate, 1)}</td>
       <td>{row.kd.toFixed(2)}</td><td>{percent(row.headshots, row.kills)}</td>
     </tr>)}</tbody>
@@ -83,13 +84,15 @@ export default function PlayerProfile() {
   const player = profile.data;
   const games = history.data?.pages.flatMap(p => p.items) ?? [];
   return <>
-    <Link className="text-sm" to="/leaderboard">← Global Leaderboard</Link>
+    <Link className="back" to="/leaderboard"><ArrowLeft /> Global Leaderboard</Link>
     <h1>{player.username}</h1>
-    <dl className="grid grid-cols-2 md:grid-cols-4 gap-3 my-4">
+    <p className="stats-note">View career ranked totals and stats by map and weapon.</p>
+    <dl>
       <div><dt>Rating</dt><dd>{player.eloRating} PTS</dd></div>
-      <div><dt>Global rank</dt><dd>#{player.rank}</dd></div>
-      <div><dt>W-L / Win %</dt><dd>{player.wins}-{player.losses} <small>{percent(player.wins, player.wins + player.losses)}</small></dd></div>
-      <div><dt>K/D</dt><dd>{player.kd.toFixed(2)} <small>{percent(player.headshots ?? 0, player.kills ?? 0)} HS Kills</small></dd></div>
+      <div><dt>Global Rank</dt><dd>#{player.rank}</dd></div>
+      <div><dt>W-L / Win %</dt><dd>{player.wins}-{player.losses} / {percent(player.wins, player.wins + player.losses)}</dd></div>
+      <div><dt>K/D</dt><dd>{player.kd.toFixed(2)}</dd></div>
+      <div><dt>HS Kills %</dt><dd>{percent(player.headshots ?? 0, player.kills ?? 0)}</dd></div>
     </dl>
     <div className="splits">
       <section><h2>By Map</h2><Breakdown rows={player.byMap} /></section>
@@ -97,18 +100,19 @@ export default function PlayerProfile() {
         <Breakdown weapon rows={map ? player.byMapWeapon.filter(row => row.mapName === map) : player.byWeapon} />
       </section>
     </div>
-    <div className="flex flex-wrap items-center justify-between gap-2 mt-5">
+    <div className="row history">
       <h2>Match History</h2>
       <Filter label="Map" value={map} change={setMap} options={{ "": "All",
         ...Object.fromEntries((config.data?.mapPool ?? player.byMap.map(row => row.mapName!)).map(m => [m, mapLabel(m)])),
       }} />
     </div>
     {config.error && <Failure error={config.error} retry={config.refetch} />}
+    {games.length > 0 && <p className="stats-note">Click a rating change to see the calculation or an opponent’s name to view their stats.</p>}
     {history.isPending ? <Loading /> : null}
-    <ul className="my-4">{games.map(match => <Game match={match} id={id} key={match.matchId} />)}</ul>
+    <ul className="games">{games.map(match => <Game match={match} id={id} key={match.matchId} />)}</ul>
     {history.isSuccess && !games.length ? <p className="empty">No matches found.</p> : null}
     {history.isError ? <Failure error={history.error} retry={history.isFetchNextPageError ? () => void history.fetchNextPage() : history.refetch} /> :
-      history.hasNextPage ? <button disabled={history.isFetching} onClick={() => void history.fetchNextPage()}>
+      history.hasNextPage ? <button className="more" disabled={history.isFetching} onClick={() => void history.fetchNextPage()}>
         {history.isFetching ? "Loading…" : "Load More"}</button> : null}
   </>;
 }

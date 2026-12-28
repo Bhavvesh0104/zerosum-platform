@@ -1,4 +1,7 @@
+const project = "zerosumplatform@gmail.com";
 const contact = import.meta.env.VITE_PRIVACY_CONTACT_EMAIL?.trim();
+
+const deletion = contact && /^[^\s@?#]+@[^\s@?#]+\.[^\s@?#]+$/.test(contact) ? contact : project;
 
 export default function Privacy() {
   return <article className="max-w-2xl">
@@ -18,8 +21,7 @@ export default function Privacy() {
     <h2>Account deletion</h2>
     <p>Deletion requests should include your username and come from your registered email.
       Never include your password.</p>
-    <p>{contact && /^[^\s@?#]+@[^\s@?#]+\.[^\s@?#]+$/.test(contact)
-      ? <>Email <a href={"mailto:" + contact}>{contact}</a> to request deletion.</>
-      : "A privacy contact address will be published here before launch."}</p>
+    <p>Email <a href={"mailto:" + deletion}>{deletion}</a> to request deletion.</p>
+    {deletion !== project && <p>For other privacy questions, email <a href={"mailto:" + project}>{project}</a>.</p>}
   </article>;
 }

@@ -146,7 +146,9 @@ export function createClient() {
     player: () => session?.player,
     refresh,
     async signIn(fields: Credentials) {
-      await refreshPromise?.catch(() => undefined);
+      // A restored session already satisfies sign-in. Do not request another code.
+      if (refreshPromise) await refreshPromise;
+      if (session) return undefined;
       const response = await auth("identifier" in fields ? "login" : "register", fields);
       if (response.status === 202) return ((await response.json()) as { challengeId: string }).challengeId;
       update(await response.json());

@@ -85,10 +85,10 @@ export default function Auth({ client, path }: { client: Client; path: string })
     });
   }
 
-  return <article className="auth">
-    <h1>{title}</h1>
-    {location.state?.reset && <p role="status">Password updated. Sign in again.</p>}
-    <form onSubmit={submit} className="grid gap-3">
+  return <div className="form">
+    <h1>{challenge ? "Verify Sign In" : title}</h1>
+    {location.state?.reset && !challenge && <p role="status">Password updated. Sign in again.</p>}
+    <form onSubmit={submit}>
       {register && <label>Username<input name="username" autoComplete="username" required pattern="[A-Za-z0-9_]{3,32}" />
         <small>3-32 letters, numbers, or underscores</small></label>}
       {register || forgot || reset
@@ -116,7 +116,7 @@ export default function Auth({ client, path }: { client: Client; path: string })
       {error && <p role="alert">{error}</p>}
       <button className="primary" disabled={pending || mismatch}>{pending ? "Please wait..." : forgot
         ? "Send Code" : challenge ? "Verify Code" : title}</button>
-      <div className="flex justify-between flex-wrap gap-3">
+      <div className="row">
         {challenge ? <button type="button" className="text-link" disabled={pending} onClick={() => {
           setResent(false); setChallenge(""); setPassword(""); clear();
         }}>Start over</button> : <>
@@ -126,5 +126,5 @@ export default function Auth({ client, path }: { client: Client; path: string })
         </>}
       </div>
     </form>
-  </article>;
+  </div>;
 }

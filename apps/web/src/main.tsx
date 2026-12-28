@@ -1,10 +1,12 @@
-import { StrictMode, lazy, Suspense, useEffect, useState, useSyncExternalStore } from "react";
+import { type CSSProperties, StrictMode, lazy, Suspense, useEffect, useState, useSyncExternalStore } from "react";
 import { createRoot } from "react-dom/client";
-import { BrowserRouter, Link, Navigate, NavLink, Route, Routes, useLocation } from "react-router-dom";
+import { BrowserRouter, Link, Navigate, NavLink, Outlet, Route, Routes, useLocation } from "react-router-dom";
 import { QueryClient, QueryClientProvider, useQuery } from "@tanstack/react-query";
 import { ApiError, createClient, ready } from "./api";
 import { Leaderboard, Loading } from "./Leaderboard";
-import "@fontsource/barlow-condensed/latin-700.css";
+import { Home, maps, still } from "./Home";
+import { PlayerMenu } from "./PlayerMenu";
+import { Menu, X } from "./Icons";
 import "./style.css";
 
 const Account = lazy(() => import("./Account"));
@@ -16,21 +18,29 @@ const queries = new QueryClient({ defaultOptions: { queries: {
   retry: (count, error) => count < 1 && !(error instanceof ApiError && error.status < 500),
 } } });
 
-function Home() {
-  return <article className="max-w-2xl">
-    <h1>ZeroSum</h1>
-    <p>A competitive 1v1 shooter built with Unreal Engine 5.5.</p>
-    <p><strong>Custom 1v1:</strong> Join a private lobby as a guest with a six-character code.</p>
-    <p><strong>Ranked 1v1:</strong> First to 2 rounds, 5 kills or 3:00 per round.</p>
-    <p><strong>Arenas:</strong> Eden, Monolith, Nexus<br /><strong>Arsenal:</strong> MP7, MP5, M4A1, AK-103</p>
-    <a className="primary inline-block rounded px-4 py-3" href="https://github.com/Bhavvesh0104/zerosum-releases/releases/latest/download/ZeroSum-Win64-v0.1.0.zip">Download for Windows (v0.1.0)</a>
-    <p><a href="https://github.com/Bhavvesh0104/zerosum-releases" target="_blank" rel="noopener noreferrer">For more info, visit ZeroSum on GitHub</a></p>
-  </article>;
-}
-
 function App() {
-  const { pathname } = useLocation();
-  useEffect(() => { window.scrollTo(0, 0); }, [pathname]);
+  const { pathname: rawPath, hash, key } = useLocation();
+  const pathname = rawPath.replace(/\/+$/, "") || "/";
+  const aboutKey = hash === "#about" ? key : null;
+  const [menu, setMenu] = useState(false);
+  useEffect(() => setMenu(false), [key]);
+  const [arena, setArena] = useState(() => {
+    try { return maps.find(name => name === localStorage.getItem("map")) ?? "Monolith"; }
+    catch { return "Monolith"; }
+  });
+  function select(name: string) {
+    setArena(name);
+    try { localStorage.setItem("map", name); } catch { /* Storage is optional. */ }
+  }
+  useEffect(() => {
+    if (pathname === "/" && aboutKey) {
+      const about = document.getElementById("about");
+      about?.focus({ preventScroll: true });
+      about?.scrollIntoView({ behavior: window.matchMedia("(prefers-reduced-motion: reduce)").matches ? "instant" : "smooth" });
+    } else {
+      window.scrollTo(0, 0);
+    }
+  }, [pathname, aboutKey]);
   const [client] = useState(createClient);
   const player = useSyncExternalStore(client.subscribe, client.player);
   const [leaving, setLeaving] = useState(false);
@@ -56,7 +66,13 @@ function App() {
     refetchOnReconnect: false, refetchOnWindowFocus: false,
   });
 
+  const credentialsPage = ["/login", "/register"].includes(pathname.toLowerCase());
+  const restoring = restore.isPending || restore.isFetching;
+  const restoreError = restore.isError && !player && !restoring;
+  const retryRestore = <p role="alert">Session restore failed. <button onClick={() => void restore.refetch()}>Retry</button></p>;
+
   async function logout() {
+    setMenu(false);
     setLeaving(true);
     setNotice("");
     try {
@@ -70,48 +86,76 @@ function App() {
   }
 
   return <>
-    <header><div className="wrap flex items-center flex-wrap gap-x-8">
-      <Link className="brand flex items-center gap-2" to="/">
-        <svg width="31" height="28" viewBox="0 0 32 28" aria-hidden="true">
-          <path fill="currentColor" d="M5 2H32L13 21H29L25 26H0L19 7H1Z"/>
-          <path fill="currentColor" d="M2 11H11L5 17H0ZM30 17H21L27 11H32Z"/>
-        </svg>ZEROSUM
-      </Link>
-      <nav className="flex gap-6"><NavLink to="/">Overview</NavLink><NavLink to="/leaderboard">Leaderboard</NavLink>
-        {player && <NavLink to="/account">Account</NavLink>}</nav>
-      <div className="ml-auto flex items-center gap-3">
-        {player ? <>
-          <Link className="account" to={"/players/" + player.id}>{player.username} ({player.eloRating} PTS)</Link>
-          <button disabled={leaving} onClick={logout}>Logout</button>
-        </> : <>
-          <Link to="/login">Sign In</Link>
-          <Link className="primary rounded px-3 py-2" to="/register">Create Account</Link>
-        </>}
+    <header id="top" tabIndex={-1} className={pathname === "/" && !waking && !notice && !(restore.isError && !player) ? "over" : ""}>
+      <div className="wrap row">
+        <Link className="brand" to="/">ZeroSum</Link>
+        <nav id="navigation" className={menu ? "shown" : ""} onClick={event => {
+          if ((event.target as Element).closest("a")) setMenu(false);
+        }}>
+          <NavLink to="/">Overview</NavLink>
+          <NavLink to="/leaderboard">Leaderboard</NavLink>
+          <Link to="/#about">Links</Link>
+          {player ? (
+            <PlayerMenu player={player} logout={logout} leaving={leaving} />
+          ) : (
+            <>
+              <NavLink className="push" to="/login">
+                Sign In
+              </NavLink>
+              <Link className="outline" to="/register">
+                Create Account
+              </Link>
+            </>
+          )}
+        </nav>
+        <button
+          className="menu"
+          aria-label="Menu"
+          aria-controls="navigation"
+          aria-expanded={menu}
+          onClick={() => setMenu(!menu)}
+        >
+          {menu ? <X /> : <Menu />}
+        </button>
       </div>
-    </div></header>
-    <main className="wrap tabular-nums">
-      {waking ? <p className="banner" role="status">Connecting to the server. Retrying automatically.</p> : null}
+    </header>
+    <main style={{ "--arena": "url(" + still(arena) + ")" } as CSSProperties}>
+      {waking ? <p className="banner" role="status">The server is waking up from sleep, which can take up to a minute. Retrying automatically.</p> : null}
       {notice ? <p role="alert">{notice}</p> : null}
-      {restore.isError && !player ? <p role="alert">Session restore failed. <button onClick={() => void restore.refetch()}>Retry</button></p> : null}
+      {restoreError && !credentialsPage ? retryRestore : null}
       <Suspense fallback={<Loading />}>
         <Routes>
-          <Route path="/" element={<Home />} />
-          {["/register", "/login", "/forgot-password", "/reset-password"].map(path =>
-            <Route key={path} path={path} element={player && (path === "/register" || path === "/login")
-              ? <Navigate replace to={"/players/" + player.id} />
-              : <Auth key={path} path={path} client={client} />} />)}
-          <Route path="/account" element={player
-            ? <Account key={player.id} client={client} id={player.id} />
-            : restore.isPending ? <Loading /> : <Navigate replace to="/login" />} />
-          <Route path="/leaderboard" element={restore.isPending && !player && !waking
-            ? <Loading /> : <Leaderboard client={client} userId={player?.id} />} />
-          <Route path="/players/:id" element={<Profile key={pathname} />} />
-          <Route path="/privacy" element={<Privacy />} />
-          <Route path="*" element={<Link to="/leaderboard">Page unavailable / Back to leaderboard</Link>} />
+          <Route path="/" element={<Home arena={arena} select={select} />} />
+          <Route element={<div className="auth">
+            <Outlet />
+            <div className="scene"><img src="/zerosum.png" alt="ZeroSum" /></div>
+          </div>}>
+            {["/register", "/login", "/forgot-password", "/reset-password"].map(path =>
+              <Route key={path} path={path} element={player && (path === "/register" || path === "/login")
+                ? <Navigate replace to={"/players/" + player.id} />
+                : (path === "/login" || path === "/register") && restoring
+                  ? <Loading />
+                  : <Auth key={path} path={path} client={client} />} />)}
+            <Route path="/account" element={player
+              ? <Account logout={logout} leaving={leaving} key={player.id} client={client} id={player.id} />
+              : restore.isPending ? <Loading /> : <Navigate replace to="/login" />} />
+          </Route>
+          <Route element={<div className="wrap page"><Outlet /></div>}>
+            <Route path="/leaderboard" element={restore.isPending && !player && !waking
+              ? <Loading /> : <Leaderboard client={client} userId={player?.id} />} />
+            <Route path="/players/:id" element={<Profile key={pathname} />} />
+            <Route path="/privacy" element={<Privacy />} />
+            <Route path="*" element={<Link to="/leaderboard">Page unavailable / Back to leaderboard</Link>} />
+          </Route>
         </Routes>
       </Suspense>
     </main>
-    <footer><div className="wrap"><Link to="/privacy">Privacy</Link></div></footer>
+    <footer>
+      <div className="wrap row">
+        <Link to="/privacy">Privacy</Link>
+        <a href="#top">Back to top ↑</a>
+      </div>
+    </footer>
   </>;
 }
 
