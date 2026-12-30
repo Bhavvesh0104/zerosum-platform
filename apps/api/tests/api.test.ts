@@ -9,7 +9,7 @@ import { matches, playerMatchStats, players } from "../src/db/schema.js";
 import { leaderboardKey, redis } from "../src/lib/redis.js";
 
 const app = buildApp();
-const ue = { "x-client-type": "ue5", "x-client-version": "0.1.1" };
+const ue = { "x-client-type": "ue5", "x-client-version": "0.1.2" };
 const account = { username: "Player_1", email: "Test@Example.com", password: "secure_example" };
 const credentials = { identifier: account.username, password: account.password };
 type Session = { accessToken: string; player: { id: string }; refreshToken?: string };

@@ -3,10 +3,23 @@ import { z } from "zod";
 const postgres = z.url({ protocol: /^postgres(ql)?$/ }).refine(url => !!new URL(url).hostname);
 const secret = z.string().trim().min(32);
 const optional = (schema: z.ZodType<string>) => z.preprocess(value => value === "" ? undefined : value, schema.optional());
+// Older deployments may still set 30000. Keep both disconnect limits at most 15 seconds.
+const disconnectMs = z.coerce.number().int().positive().default(15000).transform(ms => Math.min(ms, 15000));
 export const clientVersion = z.string().regex(/^(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)$/)
   .refine(value => value.split(".").every(part => Number.isSafeInteger(Number(part))));
+export function meetsMinimum(version: string, minimum: string) {
+  const required = minimum.split(".").map(Number);
+  for (const [i, part] of version.split(".").entries()) {
+    const difference = Number(part) - required[i]!;
+    if (difference !== 0) return difference > 0;
+  }
+  return true;
+}
+
+const minimumSupportedVersion = "0.1.2";
 const config = z.object({
-  MIN_CLIENT_VERSION: clientVersion.default("0.1.1"),
+  MIN_CLIENT_VERSION: clientVersion.default(minimumSupportedVersion)
+    .transform(version => meetsMinimum(version, minimumSupportedVersion) ? version : minimumSupportedVersion),
   TRUST_PROXY_HOPS: z.coerce.number().int().min(0).max(5).default(0),
   PROXY_SHARED_SECRET: z.preprocess(value => value === "" ? undefined : value, secret.optional()),
   HOST: z.string().trim().min(1).default("127.0.0.1"),
@@ -24,8 +37,8 @@ const config = z.object({
   OIDC_PRIVATE_KEY: optional(z.string().trim().min(1)),
   BREVO_API_KEY: optional(z.string().trim().min(1)),
   BREVO_SENDER_EMAIL: optional(z.email()),
-  REPORT_FORFEIT_GRACE_MS: z.coerce.number().int().positive().max(299999).default(15000),
-  QUEUE_HEARTBEAT_TTL_MS: z.coerce.number().int().positive().default(30000),
+  REPORT_FORFEIT_GRACE_MS: disconnectMs,
+  QUEUE_HEARTBEAT_TTL_MS: disconnectMs,
   ENABLE_BENCHMARK_ROUTES: z.enum(["true", "false"]).default("false").transform(v => v === "true"),
   CORS_ORIGIN: z.url({ protocol: /^https?$/ }).refine(url => new URL(url).origin === url && !url.includes("*")),
   COOKIE_SAME_SITE: z.enum(["strict", "lax", "none"]).default("lax"),

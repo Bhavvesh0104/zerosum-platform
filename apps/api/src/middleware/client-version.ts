@@ -1,14 +1,5 @@
 import type { FastifyReply, FastifyRequest } from "fastify";
-import { clientVersion, env } from "../env.js";
-
-export function meetsMinimum(version: string, minimum: string) {
-  const required = minimum.split(".").map(Number);
-  for (const [i, part] of version.split(".").entries()) {
-    const difference = Number(part) - required[i]!;
-    if (difference !== 0) return difference > 0;
-  }
-  return true;
-}
+import { clientVersion, env, meetsMinimum } from "../env.js";
 
 export async function requireClientVersion(req: FastifyRequest, reply: FastifyReply) {
   const version = clientVersion.safeParse(req.headers["x-client-version"]);

@@ -1,4 +1,4 @@
-import { useState, useEffect, useRef, type CSSProperties } from "react";
+import { useState, useEffect, useRef } from "react";
 import { ArrowUpRight, Download, Play, Pause, X, ArrowLeft, ArrowRight } from "./Icons";
 
 export const maps = ["Eden", "Monolith", "Nexus"];
@@ -59,7 +59,7 @@ const gun = (name: string) =>
 export const still = (name: string) =>
   "/media/maps/" + name.toLowerCase() + "/hero_still.webp";
 
-const dismissalKey = "zerosum.release.v0.1.1";
+const dismissalKey = "zerosum.release.v0.1.2";
 
 function ReleaseNotice() {
   const [dismissed, setDismissed] = useState(() => {
@@ -83,7 +83,7 @@ function ReleaseNotice() {
   return (
     <aside className="release-notice wrap" aria-label="Game update">
       <p>
-        <strong>Patch v0.1.1 is live.</strong> Running an older build? Update now to keep playing.
+        <strong>Patch v0.1.2 is live.</strong> Running an older build? Update now to keep playing.
       </p>
       <button type="button" aria-label="Dismiss release notice" onClick={dismiss}><X /></button>
     </aside>
@@ -160,21 +160,26 @@ export function Home({
   }
   return (
     <>
-      <section className="hero" style={{ "--arena": "url(" + still(activeMap) + ")" } as CSSProperties}>
+      <section className="hero">
+        <div className="hero-maps" aria-hidden="true">
+          {maps.map(name => (
+            <img key={name} src={still(name)} alt="" className={name === activeMap ? "active" : ""} />
+          ))}
+        </div>
         <ReleaseNotice />
         <div className="stage wrap">
           <div className="pitch">
-            <h1><img src="/zerosum.png" alt="ZeroSum" width="880" height="168" /></h1>
+            <h1 className="wordmark">ZeroSum</h1>
             <p>Competitive 1v1 first-person shooter</p>
             <div className="actions">
               <a
                 className="primary"
                 href={
-                  releases + "/releases/download/v0.1.1/ZeroSum-Win64-v0.1.1.zip"
+                  releases + "/releases/download/v0.1.2/ZeroSum-Win64-v0.1.2.zip"
                 }
               >
                 <Download />
-                Download for Windows <small>(v0.1.1)</small>
+                Download for Windows <small>(v0.1.2)</small>
               </a>
               <button onClick={() => watch("/media/Ranked_Match_Showcase.mp4")}>
                 <Play fill="currentColor" />
@@ -225,8 +230,9 @@ export function Home({
             <h3>Ranked 1v1</h3>
             <em>Account required</em>
             <p>
-              Sign in and queue for a best-of-three match. The first player to
-              win two rounds wins the match. Each round ends at 5 kills or 3:00.
+              Each round ends at 5 kills or 3:00. A tied round gives neither player a point.
+              Win two rounds to finish early. After three rounds the higher score
+              wins, and equal scores mean a draw.
               The game picks a random map and gives both players the same random
               loadout each round. Results update your rating, profile stats and
               leaderboard standing.

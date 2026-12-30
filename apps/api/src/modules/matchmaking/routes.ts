@@ -28,7 +28,7 @@ async function queue(id: string, action: "join" | "poll" | "leave", attemptId = 
   if (action === "join" && !player) throw new ApiError(404, "NOT_FOUND", "Player not found");
   const raw = await redis.eval(queueScript, 2, "queue:ranked", "queue:ranked:meta",
     id, action, randomUUID(), env.QUEUE_HEARTBEAT_TTL_MS, player?.username ?? "", player?.elo ?? 0,
-    mapPool[randomInt(mapPool.length)]!, JSON.stringify(rules), attemptId);
+    mapPool[randomInt(mapPool.length)]!, JSON.stringify(rules), attemptId, JSON.stringify(mapPool));
   const state: Ticket | { status: "idle" | "queued"; waitSec: number } = JSON.parse(String(raw));
   if (state.status === "blocked") throw new ApiError(409, "CONFLICT", "Assignment unavailable");
   if (!("matchId" in state)) return state;
@@ -59,7 +59,7 @@ export async function rankedRoutes(app: FastifyInstance) {
     const { matchId, eosJoinCode } = z.strictObject({
       matchId: z.uuid().toLowerCase(), eosJoinCode: z.string().regex(/^[A-Z0-9]{6}$/),
     }).parse(req.body);
-    const code = await redis.eval(sessionScript, 1, "match:ticket:" + matchId, id, eosJoinCode);
+    const code = await redis.eval(sessionScript, 1, "match:ticket:" + matchId, id, eosJoinCode, matchId);
     if (code === 404) throw new ApiError(404, "NOT_FOUND", "Unknown ticket");
     if (code === 403) throw new ApiError(403, "FORBIDDEN", "Only the host may publish a session");
     if (code !== 200) throw new ApiError(409, "CONFLICT", "Ticket closed");

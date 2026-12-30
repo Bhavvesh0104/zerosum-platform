@@ -4,18 +4,18 @@ Use `https://zerosum-api-7eyn.onrender.com` directly over HTTPS. Send JSON bodie
 
 ## Client version
 
-Send `X-Client-Version: 0.1.1` on every game request. Use three decimal integers without a prefix, suffix or leading zeros. The API compares each component numerically against `MIN_CLIENT_VERSION` (default `0.1.1`), so `0.1.10` follows `0.1.9`.
+Send `X-Client-Version: 0.1.2` on every game request. Use three decimal integers without a prefix, suffix or leading zeros. The API compares each component numerically against `MIN_CLIENT_VERSION` (defaults to `0.1.2` and cannot be set lower), so `0.1.10` follows `0.1.9`.
 
 The check covers auth requests with `X-Client-Type: ue5`, every `/ranked` route and `POST /matches/:matchId/report`. It applies even when the client already has an access token. Browser auth and HMAC-signed `POST /matches` skip the check.
 
-A missing, malformed or older version returns HTTP 426. Stop ranked polling and report retries, clear the local assignment and show `error.message`.
+A missing, malformed or older version returns HTTP 426. Stop ranked polling and report retries, clear the local assignment and show `UPDATE TO PLAY` in the game. Keep a valid single-line `error.message` in the API subsystem. Use `Update ZeroSum to continue playing.` if the message is missing or invalid.
 
 ```json
 {
   "error": {
     "code": "CLIENT_UPDATE_REQUIRED",
-    "message": "Update ZeroSum to version 0.1.1 or later to play.",
-    "minClientVersion": "0.1.1",
+    "message": "Update ZeroSum to version 0.1.2 or later to play.",
+    "minClientVersion": "0.1.2",
     "downloadUrl": "https://zerosum-platform.pages.dev/",
     "requestId": "example"
   }
@@ -85,15 +85,15 @@ Public metadata at `GET /.well-known/openid-configuration` advertises the issuer
 
 ## Ranked queue and EOS
 
-Ranked matches are best of three, first to two wins. Each round ends at five kills or 3:00 (`rules.timeLimitSec = 180`).
+Each round ends at five kills or 3:00 (`rules.timeLimitSec = 180`). More kills wins the round. A tied timeout consumes a round without awarding a point. Two wins end the match early. After three rounds the leader wins, including 1-0, and equal scores are a draw.
 
-Use the **ZeroSum accessToken** on every ranked call. Generate a fresh hyphenated GUID for each search. POST `{attemptId}` to `/ranked/queue` and poll `GET /ranked/status` every 2 to 3 seconds. Queue entries go stale after 30 seconds by default. Continue polling during play to renew the ready ticket's 600-second lease. The queue and status endpoints both return 200. The fields depend on the queue state.
+Use the **ZeroSum accessToken** on every ranked call. Generate a fresh hyphenated GUID for each search. POST `{attemptId}` to `/ranked/queue` and poll `GET /ranked/status` every 2 to 3 seconds. Retry a failed POST with the same attempt ID. Queue entries go stale after 15 seconds of silence. The game cancels a search after five minutes. Unpublished assignments expire after 120 seconds. During setup poll every 2.5 seconds. During play poll every 60 seconds to renew the 600-second ready lease. The ready ticket and both assignments expire together at most 11 minutes after first publication, even if the code changes. After expiry status returns `idle`. Requeue with a fresh GUID. The first accepted report starts a fixed 300-second settlement lease for both assignments and the report hash. Polling cannot extend it. The queue and status endpoints both return 200. The fields depend on the queue state.
 
 - `{status,waitSec}` for `idle` or `queued`.
 - `{status,role,matchId,opponent:{id,username,eloRating},mapName,rules}` for `matched_host` or `matched_client`.
 - The same ticket fields plus `eosJoinCode` for `ready`. On both matched and ready tickets, `role` identifies the caller as `host` or `client`.
 
-The assigned host creates the lobby and POSTs `{matchId,eosJoinCode}` to `/ranked/session`. The code is six uppercase ASCII letters or digits. Success returns 200 with `{status:"ready",matchId,eosJoinCode}`. Wait for the ready state before joining.
+The assigned host creates the lobby and POSTs `{matchId,eosJoinCode}` to `/ranked/session`. The code is six uppercase ASCII letters or digits. Success returns 200 with `{status:"ready",matchId,eosJoinCode}`. Both active assignments must still match the ticket. Wait for the ready state before joining or reporting. The host can repeat the same publication, but cannot change the code once reporting begins.
 
 Send the same `{attemptId}` on `DELETE /ranked/queue`. The API returns 200 with `idle` or the existing assignment in one atomic operation. It neither pairs players nor renews the lease. Valkey blocks delayed joins for that attempt for 120 seconds. A different queued attempt or an unavailable assignment returns 409. Retry transport failures before confirming cancellation.
 
@@ -106,7 +106,7 @@ Both players POST `/matches/:matchId/report` with the ticket ID, bearer token an
 | Fields | Constraints |
 | --- | --- |
 | `result`, `winnerId`, `loserId` | `win`, `forfeit` or `draw`. Supply both distinct participants, or two nulls for a draw. |
-| `winnerScore`, `loserScore` | Nonnegative round counts up to 2 and 1 respectively. A win requires 2 rounds. A draw requires equal counts. |
+| `winnerScore`, `loserScore` | Nonnegative round counts up to 2 and 1 respectively. Wins are 2-0, 2-1 or 1-0. A 1-0 requires at least 360 seconds for two tied timeouts. A draw requires equal counts. |
 | `mapName`, `durationSec`, `aborted` | Ticket map, integer seconds 5 to 3600 (minimum 1 for forfeits), boolean. |
 | `playerStats` | Exactly two distinct ticket participants, each with `playerId`, `kills`, `deaths`, `headshots`, optional `weaponStats`. Nonnegative signed 32-bit integer totals, kills ≤ 100, headshots ≤ kills. |
 
@@ -133,7 +133,7 @@ Only trusted servers may POST `/matches` with this same schema, optional `mode` 
 
 ### Peer report responses
 
-- HTTP 202 carries `{status:"awaiting_peer",graceWindowMs}`. Retry the unchanged report. Only a host retry can finalize after the grace window without a peer report. A host-reported client win stands in that case. Otherwise the API records a forfeit against the absent client. The API keeps each participant's first report unchanged.
+- HTTP 202 carries `{status:"awaiting_peer",graceWindowMs}`. Retry the unchanged report. If only the client has reported, its retry after grace closes the ticket as disputed (409) without rating changes. A host retry after grace can settle a missing client. The grace window is at most 15 seconds. A host-reported client win stands in that case, including a host forfeit. Otherwise the API records a forfeit against the absent client. The API keeps each participant's first report unchanged.
 - HTTP 409 with `{status:"disputed"}` ends the match without a rating change.
 - HTTP 201 or a replayed 200 returns the stored match with `id`, `idempotencyKey` (ticket ID), `playerAId`, `playerBId`, `winnerId`, `mode`, `result`, both scores, map name, duration, metadata and `playedAt`. Fetch the profile again for updated ratings.
 
@@ -155,7 +155,7 @@ GET `/players/:id` adds createdAt and three arrays to the global standing. `byMa
 
 ### Match history
 
-GET `/players/:id/matches?limit=20` returns `{items,nextCursor}`. Optional `map` uses the same map names as the leaderboard. Keep the map fixed. Use the next cursor value as the opaque `cursor` parameter. Stop when the next cursor is null.
+GET `/players/:id/matches?limit=20` returns `{items,nextCursor}`. Optional `map` uses the same map names as the leaderboard. Keep the map fixed. Use the next cursor value as the opaque `cursor` parameter. Stop when the next cursor is null. A malformed cursor returns 400 `INVALID_CURSOR`.
 
 Items include matchId, playedAt, both participant IDs, `opponent: {id, username}`, winnerId, result, mode, winnerScore, loserScore, mapName, durationSec, kills, deaths, headshots and ranked rating points before and after the match (`eloBefore` and `eloAfter`). `eloDelta` is the signed change. Both list limits accept 1 to 100.
 
@@ -165,7 +165,8 @@ The optional top-level `eloBreakdown` object explains the rating calculation. It
 
 Most errors return `{error:{code,message,requestId,details?}}`. Validation details contain path and code.
 
-- Correct invalid inputs on 400.
-- Renew an expired access token once on 401. Sign in again if refresh fails because the token is invalid.
-- Stop on 403 and handle expired tickets on 404.
-- Back off on 429 or 5xx.
+- Correct invalid inputs on 400 (`VALIDATION` or `BAD_REQUEST`). Reports require both current assignments. A 413 or 415 (`BAD_REQUEST`) means check the body size or media type.
+- A 409 `CONFLICT` on queue or publication ends the attempt. A report dispute uses the separate `status` response above.
+- Renew an expired access token once on 401 `UNAUTHORIZED`. Sign in again if refresh returns 401 `INVALID_REFRESH`.
+- Stop on 403 `FORBIDDEN` and handle expired tickets on 404 `NOT_FOUND`.
+- Back off on 429 `RATE_LIMIT` or 5xx, including 500 `INTERNAL`. A 426 `CLIENT_UPDATE_REQUIRED` stops ranked work.

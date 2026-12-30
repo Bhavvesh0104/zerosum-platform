@@ -44,7 +44,7 @@ export async function commitMatchResult(key: string, s: Summary, log: FastifyBas
     const hit = cached && cached.eloA === a.elo && cached.eloB === b.elo;
     const positions = hit ? cached : await sqlPositions(tx, a, b);
     const matchType = s.result !== "win" ? s.result : s.mode === "custom" ? "custom"
-      : s.loserScore === 1 ? "decider" : "sweep";
+      : s.winnerScore - s.loserScore === 1 ? "decider" : "sweep";
     const rating = rateMatch(
       { elo: a.elo, rank: positions.rankA, kills: s.playerStats[0].kills },
       { elo: b.elo, rank: positions.rankB, kills: s.playerStats[1].kills },

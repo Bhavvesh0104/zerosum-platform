@@ -6,8 +6,7 @@ import { afterAll, beforeEach, expect, test } from "vitest";
 import { buildApp } from "../src/app.js";
 import { db, pool } from "../src/db/client.js";
 import { matches, players, playerMatchStats, playerStats } from "../src/db/schema.js";
-import { meetsMinimum } from "../src/middleware/client-version.js";
-import { env, clientVersion } from "../src/env.js";
+import { env, clientVersion, meetsMinimum, parseEnv } from "../src/env.js";
 import { leaderboardKey, rebuildLeaderboardFromDb, redis } from "../src/lib/redis.js";
 import { issue } from "../src/modules/auth/tokens.js";
 import { mapPool, rules } from "../src/modules/config/ranked.js";
@@ -25,7 +24,7 @@ async function player(eloRating = 1000) {
   }).returning();
   if (!p) throw new Error("Missing fixture");
   const { accessToken } = await issue(db, p);
-  return { id: p.id, headers: { "x-client-version": "0.1.1", authorization: "Bearer " + accessToken } };
+  return { id: p.id, headers: { "x-client-version": "0.1.2", authorization: "Bearer " + accessToken } };
 }
 type Player = Awaited<ReturnType<typeof player>>;
 const summary = (a: Player, b: Player, mapName = "L_Eden") => ({
@@ -53,11 +52,14 @@ const ranked = (p: Player, path: string, method: "POST" | "GET" | "DELETE", payl
 const join = (p: Player) => ranked(p, "queue", "POST");
 const poll = (p: Player) => ranked(p, "status", "GET");
 type State = { matchId: string; status: string; mapName: string; opponent: { id: string } };
-async function pair() {
+async function pair(publish = true) {
   const host = await player();
   const client = await player();
   expect((await join(host)).json()).toEqual({ status: "queued", waitSec: 0 });
   const { matchId, mapName } = (await join(client)).json<State>();
+  if (publish) {
+    expect((await ranked(host, "session", "POST", { matchId, eosJoinCode: "ABC123" })).statusCode).toBe(200);
+  }
   const body = summary(host, client, mapName);
   const report = (p: Player, payload: object = body) => app.inject({
     method: "POST", url: "/api/v1/matches/" + matchId + "/report", headers: p.headers, payload,
@@ -208,6 +210,32 @@ test("closest eligible opponent beats the oldest, with queue age breaking ties",
   expect((await join(await player())).json()).toMatchObject({ opponent: { id: near.id } });
 });
 
+test.each(["host", "client"])("125 point gap pairs distinct players on %s heartbeat", async trigger => {
+  const host = await player(964), client = await player(1089);
+  await join(host);
+  expect((await join(client)).json()).toMatchObject({ status: "queued" });
+  await age(host, 11000);
+  const { matchId } = (await poll(trigger === "host" ? host : client)).json<State>();
+  expect(JSON.parse((await redis.get("match:ticket:" + matchId))!)).toMatchObject({
+    host_id: host.id, client_id: client.id,
+    host: { id: host.id, eloRating: 964 }, client: { id: client.id, eloRating: 1089 },
+  });
+  expect((await join(host)).json()).toMatchObject({ matchId, role: "host", opponent: { id: client.id } });
+  expect((await join(client)).json()).toMatchObject({ matchId, role: "client", opponent: { id: host.id } });
+});
+
+test("duplicate pre-game slots allow both players to requeue without deleting the new match", async () => {
+  const { host, client, matchId } = await pair(false);
+  const key = "match:ticket:" + matchId;
+  const t = JSON.parse((await redis.get(key))!);
+  await redis.set(key, JSON.stringify({ ...t, client_id: host.id, client: t.host }), "EX", 60);
+  expect((await join(client)).json()).toMatchObject({ status: "queued" });
+  const next = (await join(host)).json<State>();
+  expect(next.matchId).not.toBe(matchId);
+  expect(next.opponent.id).toBe(client.id);
+  expect((await poll(client)).json()).toMatchObject({ matchId: next.matchId, opponent: { id: host.id } });
+});
+
 test("widening on heartbeat, earlier host, validated EOS handoff and host authorization", async () => {
   const host = await player(), client = await player(1220);
   await join(host);
@@ -226,15 +254,39 @@ test("widening on heartbeat, earlier host, validated EOS handoff and host author
 });
 
 test("stale candidates are evicted and queue cancellation clears both structures", async () => {
-  expect((await app.inject({ url: "/api/v1/ranked/status", headers: { "x-client-version": "0.1.1" } })).statusCode).toBe(401);
+  expect((await app.inject({ url: "/api/v1/ranked/status", headers: { "x-client-version": "0.1.2" } })).statusCode).toBe(401);
   const a = await player(), b = await player();
   await join(a);
-  await age(a, 31000, true);
+  await age(a, 15000, true);
   expect((await join(b)).json()).toMatchObject({ status: "queued" });
   expect((await poll(a)).json()).toMatchObject({ status: "idle" });
   await ranked(b, "queue", "DELETE");
   expect(await redis.zcard("queue:ranked")).toBe(0);
   expect(await redis.hlen("queue:ranked:meta")).toBe(0);
+});
+
+test("old 30s settings cannot extend the disconnect windows", () => {
+  const config = parseEnv({ ...process.env, QUEUE_HEARTBEAT_TTL_MS: "30000", REPORT_FORFEIT_GRACE_MS: "30000" });
+  expect(config.QUEUE_HEARTBEAT_TTL_MS).toBe(15000);
+  expect(config.REPORT_FORFEIT_GRACE_MS).toBe(15000);
+});
+
+test("publication requires both assignments, renews the pair and precedes any report", async () => {
+  const { host, client, matchId, report } = await pair(false);
+  const publish = (eosJoinCode: string) => ranked(host, "session", "POST", { matchId, eosJoinCode });
+  expect((await report(host)).statusCode).toBe(400);
+  expect(await redis.exists("match:report:" + matchId)).toBe(0);
+  const keys = ["match:ticket:" + matchId, "player:active_match:" + host.id, "player:active_match:" + client.id];
+  for (const key of keys) await redis.expire(key, 10);
+  await redis.set(keys[2]!, randomUUID(), "EX", 10);
+  expect((await publish("ABC123")).statusCode).toBe(409);
+  await redis.set(keys[2]!, matchId, "EX", 10);
+  expect((await publish("ABC123")).statusCode).toBe(200);
+  for (const key of keys) expect(await redis.ttl(key)).toBeGreaterThan(590);
+  expect((await report(client)).statusCode).toBe(202);
+  expect((await publish("ABC123")).statusCode).toBe(200);
+  expect((await publish("DEF456")).statusCode).toBe(409);
+  expect((await poll(host)).json()).toMatchObject({ eosJoinCode: "ABC123" });
 });
 
 test("only participants report, host stats win, and committed retries survive ticket expiry", async () => {
@@ -275,11 +327,199 @@ test.each(["winner", "score"])("disputed %s is terminal with zero rating change"
   expect(await record(client)).toMatchObject({ eloRating: 1000, losses: 0 });
 });
 
-test("client retries alone cannot forfeit the host and an unknown ticket returns 404", async () => {
-  const { client, report, matchId } = await pair();
+test("losing the report hash cannot replace the first accepted result", async () => {
+  const { host, client, matchId, body, report } = await pair();
+  expect((await report(host)).statusCode).toBe(202);
+  await redis.del("match:report:" + matchId);
+  const replacement = summary(client, host, body.mapName);
+  await report(host, replacement);
+  expect((await report(client, replacement)).statusCode).toBe(409);
+  expect(await db.$count(matches)).toBe(0);
+});
+
+test.each(["host", "client"] as const)("a stale ticket cannot settle after %s reassignment", async role => {
+  const match = await pair();
+  expect((await match.report(match.host)).statusCode).toBe(202);
+  const key = "player:active_match:" + match[role].id;
+  const next = randomUUID();
+  await redis.set(key, next, "EX", 60);
+  expect((await match.report(match.client)).statusCode).toBe(400);
+  expect(await redis.get(key)).toBe(next);
+  expect(await db.$count(matches)).toBe(0);
+});
+
+test.each(["expired", "paired"])("a retry of a previously %s attempt cannot displace a new search", async state => {
+  const a = await player();
+  const old = { attemptId: randomUUID() }, current = { attemptId: randomUUID() };
+  const enroll = (body: object) => ranked(a, "queue", "POST", body);
+  expect((await enroll(old)).json()).toMatchObject({ status: "queued" });
+  if (state === "expired") {
+    await age(a, 20000, true);
+    expect((await poll(a)).json()).toMatchObject({ status: "idle" });
+  } else {
+    const b = await player();
+    const { matchId } = (await join(b)).json<State>();
+    expect((await enroll(old)).json()).toMatchObject({ matchId });
+    await redis.del("match:ticket:" + matchId);
+  }
+  expect((await enroll(current)).json()).toMatchObject({ status: "queued" });
+  expect((await enroll(old)).json()).toMatchObject({ status: "idle" });
+  expect((await ranked(a, "queue", "DELETE", current)).json()).toMatchObject({ status: "idle" });
+});
+
+test("a retry that discovers its own expired heartbeat stays cancelled", async () => {
+  const p = await player(), attempt = { attemptId: randomUUID() };
+  const enroll = () => ranked(p, "queue", "POST", attempt);
+  await enroll();
+  await age(p, 20000, true);
+  expect((await enroll()).json()).toMatchObject({ status: "idle" });
+  expect((await poll(p)).json()).toMatchObject({ status: "idle" });
+});
+
+test("a surviving pointer cannot renew a split assignment", async () => {
+  const { host, client, matchId } = await pair();
+  await redis.del("player:active_match:" + client.id);
+  const ticket = "match:ticket:" + matchId;
+  await redis.expire(ticket, 30);
+  expect((await poll(host)).statusCode).toBe(409);
+  expect(await redis.ttl(ticket)).toBeLessThanOrEqual(30);
+});
+
+test("a real rollback freezes the peer decision for concurrent retries", async () => {
+  const { host, client, matchId, report, body } = await pair();
+  await db.insert(playerStats).values({
+    playerId: client.id, mapName: body.mapName, weapon: "", games: 2147483647,
+    wins: 0, losses: 0, kills: 0, deaths: 0, headshots: 0,
+  });
+  expect((await report(host)).statusCode).toBe(202);
+  expect((await report(client)).statusCode).toBe(500);
+  expect(await db.$count(matches)).toBe(0);
+  expect(await db.$count(playerMatchStats)).toBe(0);
+  expect((await record(host)).eloRating).toBe(1000);
+  expect((await poll(host)).statusCode).toBe(409);
+  await db.delete(playerStats).where(eq(playerStats.playerId, client.id));
+  const pointer = "player:active_match:" + client.id;
+  await redis.set(pointer, randomUUID(), "EX", 60);
+  expect((await report(client)).statusCode).toBe(404);
+  expect(await db.$count(matches)).toBe(0);
+  await redis.set(pointer, matchId, "EX", 60);
+  const retries = await Promise.all([report(host), report(client, summary(client, host, body.mapName))]);
+  expect(retries.map(r => r.statusCode).toSorted()).toEqual([200, 201]);
+  for (const retry of retries) expect(retry.json()).toMatchObject({ idempotencyKey: matchId, winnerId: host.id });
+  expect(await db.$count(matches)).toBe(1);
+  expect((await record(host)).wins).toBe(1);
+  expect((await record(client)).losses).toBe(1);
+});
+
+test("losing all volatile keys preserves only committed results", async () => {
+  const settled = await pair();
+  await settled.report(settled.host);
+  expect((await settled.report(settled.client)).statusCode).toBe(201);
+  const pending = await pair();
+  await pending.report(pending.client);
+  await redis.del(...[settled, pending].flatMap(m => [
+    "match:ticket:" + m.matchId, "match:report:" + m.matchId,
+    "player:active_match:" + m.host.id, "player:active_match:" + m.client.id,
+  ]));
+  expect((await settled.report(settled.host)).statusCode).toBe(200);
+  expect((await pending.report(pending.host)).statusCode).toBe(404);
+  for (const p of [pending.host, pending.client]) expect((await poll(p)).json()).toMatchObject({ status: "idle" });
+  expect(await db.$count(matches)).toBe(1);
+});
+
+test("unpublished assignments expire together within 120 seconds without renewal", async () => {
+  const { host, client, matchId } = await pair(false);
+  await poll(host);
+  await poll(client);
+  for (const key of ["match:ticket:" + matchId, "player:active_match:" + host.id, "player:active_match:" + client.id]) {
+    expect(await redis.ttl(key)).toBeGreaterThan(110);
+    expect(await redis.ttl(key)).toBeLessThanOrEqual(120);
+  }
+});
+
+test.each(["code", "map", "rules", "name", "json"])("invalid cached %s cannot reach the game or renew the lease", async fault => {
+  const { host, client, matchId } = await pair();
+  const key = "match:ticket:" + matchId;
+  await redis.eval(`
+    local t = cjson.decode(redis.call("GET", KEYS[1]))
+    if ARGV[1] == "code" then t.eosJoinCode = nil end
+    if ARGV[1] == "map" then t.mapName = "RetiredArena" end
+    if ARGV[1] == "rules" then t.rules.maxRounds = 7 end
+    if ARGV[1] == "name" then t.host.username = " " end
+    redis.call("SET", KEYS[1], ARGV[1] == "json" and "{" or cjson.encode(t), "EX", 30)
+  `, 1, key, fault);
+  for (const p of [client, host]) {
+    const res = await poll(p);
+    expect(res.statusCode).toBe(409);
+    expect(res.json()).toMatchObject({ error: { code: "CONFLICT" } });
+  }
+  expect(await redis.ttl(key)).toBeLessThanOrEqual(30);
+});
+
+test("ready polls and replacement codes respect the original eleven-minute cap", async () => {
+  const { host, client, matchId } = await pair();
+  const key = "match:ticket:" + matchId;
+  const keys = [key, "player:active_match:" + host.id, "player:active_match:" + client.id];
+  const remaining = Number(await redis.eval(`
+    local now = redis.call("TIME")
+    local t = cjson.decode(redis.call("GET", KEYS[1]))
+    return (t.readyUntilMs or 0) - now[1]*1000 - math.floor(now[2]/1000)
+  `, 1, key));
+  expect(remaining).toBeGreaterThan(650000);
+  expect(remaining).toBeLessThanOrEqual(660000);
+  await redis.eval(`
+    local t = cjson.decode(redis.call("GET", KEYS[1]))
+    t.readyUntilMs = t.readyUntilMs - 630000
+    redis.call("SET", KEYS[1], cjson.encode(t), "KEEPTTL")
+  `, 1, key);
+  const status = (await poll(client)).json<State>();
+  expect(status).toMatchObject({ matchId, role: "client", status: "ready", eosJoinCode: "ABC123" });
+  expect(status).not.toHaveProperty("readyUntilMs");
+  for (const k of keys) expect(await redis.ttl(k)).toBeLessThanOrEqual(30);
+  expect((await ranked(host, "session", "POST", { matchId, eosJoinCode: "XYZ321" })).statusCode).toBe(200);
+  expect((await poll(host)).json()).toMatchObject({ matchId, role: "host", status: "ready", eosJoinCode: "XYZ321" });
+  for (const k of keys) {
+    expect(await redis.ttl(k)).toBeLessThanOrEqual(30);
+    await redis.pexpire(k, 1);
+  }
+  await new Promise(resolve => setTimeout(resolve, 20));
+  for (const p of [host, client]) expect((await poll(p)).json()).toMatchObject({ status: "idle" });
+  expect((await join(client)).json()).toMatchObject({ status: "queued" });
+  const rematch = (await join(host)).json<State>();
+  expect(rematch).toMatchObject({ status: "matched_client", opponent: { id: client.id } });
+  expect(rematch.matchId).not.toBe(matchId);
+});
+
+test("a status poll cannot renew a reporting pair", async () => {
+  const { host, client, report, matchId } = await pair();
+  expect((await report(host)).statusCode).toBe(202);
+  const keys = ["match:ticket:" + matchId, "player:active_match:" + host.id, "player:active_match:" + client.id];
+  for (const key of keys) await redis.expire(key, 200);
+  expect((await poll(client)).json()).toMatchObject({ status: "ready" });
+  for (const key of keys) expect(await redis.ttl(key)).toBeLessThanOrEqual(200);
+});
+
+test("two tied timeouts and one win use the close-match rating", async () => {
+  const { host, client, body, report } = await pair();
+  const win = { ...body, winnerScore: 1, durationSec: 2 * rules.timeLimitSec };
+  expect((await report(host, { ...win, durationSec: win.durationSec - 1 })).statusCode).toBe(400);
+  expect((await report(host, win)).statusCode).toBe(202);
+  expect((await report(client, win)).statusCode).toBe(201);
+  expect(await record(host)).toMatchObject({ eloRating: 1012, wins: 1 });
+});
+
+test("client retries alone close a dispute and release both players after grace", async () => {
+  const { host, client, report, matchId } = await pair();
   expect((await report(client)).statusCode).toBe(202);
   await new Promise(resolve => setTimeout(resolve, env.REPORT_FORFEIT_GRACE_MS + 20));
-  expect((await report(client)).statusCode).toBe(202);
+  const final = await report(client);
+  expect(final.statusCode).toBe(409);
+  expect(final.json()).toEqual({ status: "disputed" });
+  expect((await report(host)).statusCode).toBe(409);
+  for (const p of [host, client]) {
+    expect((await poll(p)).json()).toMatchObject({ status: "idle" });
+    expect((await record(p)).eloRating).toBe(1000);
+  }
   await redis.del("match:ticket:" + matchId);
   expect((await report(client)).statusCode).toBe(404);
   expect(await db.$count(matches)).toBe(0);
@@ -542,6 +782,17 @@ test("curl form DELETE fails before removal, JSON cancellation fences late joins
   expect((await ranked(a, "queue", "DELETE", {})).statusCode).toBe(204);
 });
 
+test("a delayed POST cannot reclaim a superseded queue attempt", async () => {
+  const p = await player();
+  const old = { attemptId: randomUUID() }, current = { attemptId: randomUUID() };
+  for (const body of [old, current, current]) {
+    expect((await ranked(p, "queue", "POST", body)).json()).toMatchObject({ status: "queued" });
+  }
+  expect((await ranked(p, "queue", "POST", old)).json()).toMatchObject({ status: "idle" });
+  expect((await ranked(p, "queue", "DELETE", current)).json()).toMatchObject({ status: "idle" });
+  expect((await poll(p)).json()).toMatchObject({ status: "idle" });
+});
+
 test("concurrent cancellation either wins or returns the same binding assignment", async () => {
   const a = await player(), b = await player();
   const attempt = { attemptId: randomUUID() };
@@ -559,7 +810,7 @@ test("concurrent cancellation either wins or returns the same binding assignment
 });
 
 test("ready roles survive restart and cancellation cannot renew a lease or expose a foreign ticket", async () => {
-  const { host, client, matchId } = await pair();
+  const { host, client, matchId } = await pair(false);
   const session = { matchId, eosJoinCode: randomUUID().slice(0, 6).toUpperCase() };
   expect((await ranked(host, "session", "POST", session)).statusCode).toBe(200);
   const key = "match:ticket:" + matchId;
@@ -591,6 +842,9 @@ test("immediate rematch keeps fresh pointers across a late report and commits tw
   const next = (await join(host)).json<State>();
   expect(next.matchId).not.toBe(matchId);
   expect((await report(host)).statusCode).toBe(200);
+  expect((await ranked(client, "session", "POST", {
+    matchId: next.matchId, eosJoinCode: "REM123",
+  })).statusCode).toBe(200);
   const payload = { ...summary(client, host, next.mapName), loserScore: 1 };
   for (const p of [client, host]) {
     expect((await poll(p)).json<State>().matchId).toBe(next.matchId);
@@ -602,17 +856,27 @@ test("immediate rematch keeps fresh pointers across a late report and commits tw
   expect(await record(client)).toMatchObject({ wins: 1, losses: 1 });
 });
 
-test("a missing client report cannot turn a host-reported client win into a host victory", async () => {
+test.each(["win", "forfeit"])("a missing client report preserves the host's loss by %s", async result => {
   const { host, client, report, body } = await pair();
-  const loss = summary(client, host, body.mapName);
+  const loss = { ...summary(client, host, body.mapName), result };
   expect((await report(host, loss)).statusCode).toBe(202);
   await new Promise(resolve => setTimeout(resolve, env.REPORT_FORFEIT_GRACE_MS + 20));
   const settled = await report(host, loss);
   expect(settled.statusCode).toBe(201);
-  expect(settled.json().result).toBe("win");
+  expect(settled.json().result).toBe(result);
   expect(settled.json().winnerId === client.id).toBe(true);
   expect((await report(client, loss)).statusCode).toBe(200);
   expect(await record(client)).toMatchObject({ wins: 1, losses: 0 });
+});
+
+test("stale deployment settings cannot enable pre-patch clients", () => {
+  for (const value of ["", "v0.1.2", "0.1.x", "0.01.2"]) {
+    expect(() => parseEnv({ ...process.env, MIN_CLIENT_VERSION: value })).toThrow(/MIN_CLIENT_VERSION/);
+  }
+  for (const value of [undefined, "0.1.1", "0.1.2", "0.1.10"]) {
+    const config = parseEnv({ ...process.env, MIN_CLIENT_VERSION: value });
+    expect(config.MIN_CLIENT_VERSION).toBe(value === "0.1.10" ? value : "0.1.2");
+  }
 });
 
 test("version validation compares all three numeric components", () => {
@@ -620,16 +884,19 @@ test("version validation compares all three numeric components", () => {
   expect(meetsMinimum("0.1.9", "0.1.10")).toBe(false);
   expect(meetsMinimum("1.0.0", "0.10.10")).toBe(true);
   expect(meetsMinimum("0.2.0", "0.1.10")).toBe(true);
-  for (const input of ["0.1", "v0.1.1", "0.01.1", "0.1.1-beta", "0.1.1+build", "1.2.3.4", "99999999999999999.0.0"]) {
+  for (const input of ["0.1", "v0.1.2", "0.01.1", "0.1.2-beta", "0.1.2+build", "1.2.3.4", "99999999999999999.0.0"]) {
     expect(clientVersion.safeParse(input).success).toBe(false);
   }
 });
 
-test.each([undefined, "0.1.0", "0.1.x"])("rejects unsupported game version %s before processing requests", async version => {
+test.each([undefined, "0.1.0", "0.1.1", "0.1.x", "0.1.2", "0.1.10"])("checks game version %s before processing requests", async version => {
   const current = await player();
   const headers: Record<string, string> = { authorization: current.headers.authorization };
   if (version) headers["x-client-version"] = version;
   const routes = [
+    ["POST", "auth/register"], ["POST", "auth/login/verify"], ["POST", "auth/oidc/token"],
+    ["POST", "auth/password/reset/request"], ["POST", "auth/password/reset/confirm"],
+    ["POST", "auth/2fa/request"], ["POST", "auth/2fa/confirm"],
     ["POST", "auth/login"], ["POST", "auth/refresh"], ["POST", "auth/logout"], ["POST", "auth/oidc/guest"],
     ["POST", "ranked/queue"], ["GET", "ranked/status"], ["DELETE", "ranked/queue"],
     ["POST", "ranked/session"], ["POST", "matches/" + randomUUID() + "/report"],
@@ -637,14 +904,28 @@ test.each([undefined, "0.1.0", "0.1.x"])("rejects unsupported game version %s be
   for (const [method, path] of routes) {
     const response = await app.inject({ method, url: "/api/v1/" + path,
       headers: path.startsWith("auth/") ? { ...headers, "x-client-type": "ue5" } : headers });
+    if (version === "0.1.2" || version === "0.1.10") {
+      expect(response.statusCode, path).toBeLessThan(500);
+      expect([404, 426, 429], path).not.toContain(response.statusCode);
+      continue;
+    }
     expect(response.statusCode).toBe(426);
     expect(response.json()).toMatchObject({ error: {
-      code: "CLIENT_UPDATE_REQUIRED", minClientVersion: "0.1.1",
-      message: "Update ZeroSum to version 0.1.1 or later to play.",
+      code: "CLIENT_UPDATE_REQUIRED", minClientVersion: "0.1.2",
+      message: "Update ZeroSum to version 0.1.2 or later to play.",
       downloadUrl: "https://zerosum-platform.pages.dev/",
     } });
   }
-  expect(await redis.zcard("queue:ranked")).toBe(0);
+  if (version !== "0.1.2" && version !== "0.1.10") expect(await redis.zcard("queue:ranked")).toBe(0);
+});
+
+test("CORS preflight permits version headers", async () => {
+  const response = await app.inject({ method: "OPTIONS", url: "/api/v1/ranked/status", headers: {
+    origin: env.CORS_ORIGIN, "access-control-request-method": "GET",
+    "access-control-request-headers": "authorization,x-client-type,x-client-version",
+  } });
+  expect(response.statusCode).toBe(204);
+  expect(response.headers["access-control-allow-headers"]).toContain("x-client-version");
 });
 
 test("browser login still uses a refresh cookie without game headers", async () => {
@@ -659,7 +940,7 @@ test("browser login still uses a refresh cookie without game headers", async () 
 });
 
 async function signIn(username: string): Promise<Player> {
-  const headers = { "x-client-type": "ue5", "x-client-version": "0.1.1" };
+  const headers = { "x-client-type": "ue5", "x-client-version": "0.1.2" };
   const account = { username, email: username + "@example.invalid", password: randomUUID() };
   const registration = await app.inject({ method: "POST", url: "/api/v1/auth/register", headers, payload: account });
   expect(registration.statusCode).toBe(201);
@@ -670,7 +951,7 @@ async function signIn(username: string): Promise<Player> {
   return { id: accountPlayer.id, headers: { ...headers, authorization: "Bearer " + accessToken } };
 }
 
-test("two 0.1.1 logins pair, recover ready roles, settle once and see updated standings", async () => {
+test("two 0.1.2 logins pair, recover ready roles, settle once and see updated standings", async () => {
   const host = await signIn("FirstPlayer"), client = await signIn("SecondPlayer");
   const attempt = { attemptId: randomUUID() };
   expect((await ranked(host, "queue", "POST", attempt)).json()).toMatchObject({ status: "queued" });

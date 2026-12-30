@@ -11,6 +11,11 @@ it("keeps the account requirements alongside their game modes", () => {
   expect(html).toContain("<h3>Unranked 1v1</h3><em>Account optional</em>");
 });
 
+it("explains scoreless timeouts and the three-round limit", () => {
+  expect(html).toContain("A tied round gives neither player a point.");
+  expect(html).toContain("After three rounds");
+});
+
 it("links the creator and each public repository once", () => {
   const github = "https://github.com/Bhavvesh0104";
   expect(html).toContain('id="about"');
@@ -40,12 +45,13 @@ it("includes the project email on the privacy page", () => {
 });
 
 it("links the Windows label to the matching release asset", () => {
-  expect(html).toContain("Download for Windows <small>(v0.1.1)</small>");
-  expect(html).toContain("/zerosum-releases/releases/download/v0.1.1/ZeroSum-Win64-v0.1.1.zip");
+  expect(html).toContain("Download for Windows <small>(v0.1.2)</small>");
+  expect(html.match(/Download for Windows/g)).toHaveLength(1);
+  expect(html).toContain('href="https://github.com/Bhavvesh0104/zerosum-releases/releases/download/v0.1.2/ZeroSum-Win64-v0.1.2.zip"');
 });
 
 it("directs older players to the existing Windows download without a duplicate link", () => {
-  expect(html).toContain("<strong>Patch v0.1.1 is live.</strong> Running an older build? Update now to keep playing.");
+  expect(html).toContain("<strong>Patch v0.1.2 is live.</strong> Running an older build? Update now to keep playing.");
   expect(html.slice(html.indexOf("<aside"), html.indexOf("</aside>"))).not.toContain("href=");
   expect(html).toContain('aria-label="Dismiss release notice"');
   expect(html.indexOf("Dismiss release notice")).toBeLessThan(html.indexOf("Download for Windows"));

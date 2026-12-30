@@ -107,19 +107,18 @@ header .row {
   gap: 66px;
   border-bottom: 1px solid #ffffff40;
 }
+.wordmark {
+  font: 400 38px/1.07 var(--display);
+  letter-spacing: -.026em;
+  transform: skew(-6deg);
+  text-transform: uppercase;
+  white-space: nowrap;
+  color: white;
+}
 .brand {
-  position: relative;
-  width: 158px;
   height: 44px;
   flex-shrink: 0;
-  color: transparent;
-}
-.brand::before {
-  content: "";
-  position: absolute;
-  inset: 0;
-  background: var(--cyan);
-  mask: url("/zerosum.png") center / contain no-repeat;
+  color: var(--cyan);
 }
 nav {
   flex: 1;
@@ -170,14 +169,31 @@ footer :is(a, button):hover,
 .release-notice button:hover { color: var(--cyan); }
 .release-notice :focus-visible { outline: 2px solid var(--cyan); }
 .release-notice button:focus-visible { outline-offset: -3px; }
-.hero:before,
+.hero-maps,
 .scene:before {
   content: "";
   position: absolute;
   inset: -5px;
-  background: var(--arena) center/cover;
   z-index: -2;
   filter: blur(2px);
+}
+.scene:before { background: var(--arena) center/cover; }
+.hero-maps { pointer-events: none; }
+.hero-maps img {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  opacity: 0;
+  /* Keep the previous image opaque while the next one fades over it. */
+  z-index: 0;
+  transition: opacity 0s .65s;
+}
+.hero-maps img.active {
+  opacity: 1;
+  z-index: 1;
+  transition: opacity .65s ease-in-out;
 }
 .hero:after {
   content: "";
@@ -227,12 +243,7 @@ h3 {
   margin-bottom: 15px;
 }
 .pitch h1 {
-  width: min(37vw, 578px);
-}
-.pitch h1 img {
-  display: block;
-  width: 100%;
-  height: auto;
+  font-size: min(10vw, 156px);
 }
 .pitch p {
   font-size: clamp(18px, 1.56vw, 25px);
@@ -339,7 +350,7 @@ h3 {
   overflow: hidden;
   border-radius: 3px;
   width: clamp(104px, 10vw, 156px);
-  aspect-ratio: 2.25;
+  aspect-ratio: 1.9;
   align-items: flex-end;
   justify-content: flex-start;
   padding: 8px 12px;
@@ -354,6 +365,7 @@ h3 {
   width: 100%;
   height: 100%;
   object-fit: cover;
+  object-position: center 20%;
   z-index: -2;
 }
 .tabs button:before {
@@ -650,17 +662,20 @@ label small {
     linear-gradient(#1b1f300d, #15182032 55%, #101522c9), var(--arena);
   filter: none;
 }
-.scene img {
-  width: clamp(150px, 19vw, 320px);
+.scene .wordmark {
+  font-size: clamp(42px, 5vw, 88px);
   filter: drop-shadow(0 2px 5px #11152070);
 }
 main:has(> .page)::after {
-  content: "";
-  display: block;
+  content: "ZEROSUM";
+  display: grid;
+  place-items: end;
+  padding: 0 6vw 3vw;
+  color: white;
+  font: oblique 6deg 400 clamp(38px, 4vw, 72px)/1.07 var(--display);
+  letter-spacing: -.026em;
   height: clamp(150px, 17vw, 340px);
   background:
-    url("/zerosum.png") right 6vw bottom 3vw / clamp(140px, 15vw, 260px) auto
-      no-repeat,
     linear-gradient(#15182035, #101522af),
     var(--arena) center 55% / cover;
 }
@@ -892,7 +907,7 @@ time {
     text-align: center;
   }
   .pitch h1 {
-    width: min(100%, 540px);
+    font-size: min(23vw, 140px);
     margin-inline: auto;
   }
   .pitch p {
@@ -978,7 +993,7 @@ time {
 }
 @media (max-width: 620px) {
   .brand {
-    width: 136px;
+    font-size: 32px;
   }
   .actions {
     flex-direction: column;

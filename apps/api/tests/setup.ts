@@ -5,7 +5,7 @@ import { Client } from "pg";
 const local = "postgresql://zerosum:zerosum@127.0.0.1:5432/zerosum";
 Object.assign(process.env, {
   NODE_ENV: "test",
-  MIN_CLIENT_VERSION: "0.1.1",
+  MIN_CLIENT_VERSION: "0.1.2",
   OIDC_ISSUER: "https://test.example.com",
   OIDC_AUDIENCE: "zerosum-eos",
   OIDC_PRIVATE_KEY: "",
@@ -15,7 +15,7 @@ Object.assign(process.env, {
   PROXY_SHARED_SECRET: randomBytes(32).toString("hex"),
   ENABLE_BENCHMARK_ROUTES: "false",
   REPORT_FORFEIT_GRACE_MS: "100",
-  QUEUE_HEARTBEAT_TTL_MS: "30000",
+  QUEUE_HEARTBEAT_TTL_MS: "15000",
   DATABASE_URL: local + "_test",
   DATABASE_DIRECT_URL: "",
   REDIS_URL: "redis://127.0.0.1:6379/15",

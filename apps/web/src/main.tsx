@@ -88,7 +88,7 @@ function App() {
   return <>
     <header id="top" tabIndex={-1} className={pathname === "/" && !waking && !notice && !(restore.isError && !player) ? "over" : ""}>
       <div className="wrap row">
-        <Link className="brand" to="/">ZeroSum</Link>
+        <Link className="brand wordmark" to="/">ZeroSum</Link>
         <nav id="navigation" className={menu ? "shown" : ""} onClick={event => {
           if ((event.target as Element).closest("a")) setMenu(false);
         }}>
@@ -128,7 +128,7 @@ function App() {
           <Route path="/" element={<Home arena={arena} select={select} />} />
           <Route element={<div className="auth">
             <Outlet />
-            <div className="scene"><img src="/zerosum.png" alt="ZeroSum" /></div>
+            <div className="scene"><span className="wordmark">ZeroSum</span></div>
           </div>}>
             {["/register", "/login", "/forgot-password", "/reset-password"].map(path =>
               <Route key={path} path={path} element={player && (path === "/register" || path === "/login")

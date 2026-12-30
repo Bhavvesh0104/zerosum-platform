@@ -29,7 +29,8 @@ function plausible(s: z.infer<typeof reportFields> & { mode?: string }) {
   if (ids[0] === ids[1] || (s.result !== "forfeit" && s.durationSec < 5)) return false;
   if (s.mode !== "custom") {
     if (s.winnerScore > rules.roundsToWin || s.loserScore >= rules.roundsToWin) return false;
-    if (s.result === "win" && s.winnerScore !== rules.roundsToWin) return false;
+    const timedWin = s.winnerScore === 1 && s.loserScore === 0 && s.durationSec >= 2 * rules.timeLimitSec;
+    if (s.result === "win" && s.winnerScore !== rules.roundsToWin && !timedWin) return false;
   }
   if (s.result === "draw") {
     return s.winnerId === null && s.loserId === null && s.winnerScore === s.loserScore;

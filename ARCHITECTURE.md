@@ -83,7 +83,7 @@ erDiagram
 
 ## Game versions
 
-Fastify checks `X-Client-Version` against `MIN_CLIENT_VERSION` (default `0.1.1`) before parsing ranked requests and client reports. Auth requests trigger the check only with `X-Client-Type: ue5`. Browser auth and HMAC submissions need no version. The API compares major, minor and patch as integers. Missing, malformed and older versions receive HTTP 426 even with a valid token.
+Fastify checks `X-Client-Version` against `MIN_CLIENT_VERSION` (defaults to `0.1.2` and cannot be set lower) before parsing ranked requests and client reports. Auth requests trigger the check only with `X-Client-Type: ue5`. Browser auth and HMAC submissions need no version. The API compares major, minor and patch as integers. Missing, malformed and older versions receive HTTP 426 even with a valid token.
 
 Clients supply the header, so it cannot prove which binary they run. The ranked `configVersion` identifies rule data independently of the game version.
 
@@ -101,7 +101,7 @@ In production, the API sends email through [Brevo REST](https://developers.brevo
 
 `GET /api/v1/config/ranked` publishes the maps, rules and weapon table for five minutes. The SHA-256 version covers the compact UTF-8 JSON of the response fields in publication order, excluding `configVersion`. Weapon distances are in meters. The same rules and map pool drive matchmaking.
 
-A ranked match lasts up to three rounds. Each round ends at five kills or 180 seconds. The first player to win two rounds wins the match. The API takes round counts in `winnerScore` and `loserScore`, match-wide combat totals in `playerStats` and total elapsed seconds in `durationSec`. The game resolves round ties. A match draw has equal round scores and null winner and loser IDs.
+A ranked match lasts up to three rounds. Each round ends at five kills or 180 seconds. A tied timeout counts as a round and awards no point. Two wins end the match early. Otherwise the leader after three rounds wins, including 1-0 after two tied timeouts. Equal scores draw. The API takes round counts in `winnerScore` and `loserScore`, match-wide combat totals in `playerStats` and total elapsed seconds in `durationSec`. The game resolves round ties. A match draw has equal round scores and null winner and loser IDs.
 
 ### Best-of-three ratings
 
@@ -124,7 +124,7 @@ Before locking players, the API pipelines two ZREVRANKs, ZCARD and two score che
 Set `L = max(0, winnerKills − loserKills)`. Ranked wins use the following multiplier.
 
 ```text
-anchor = 1 for 2-0, 24/32 for 2-1
+anchor = 1 for 2-0, 24/32 for 2-1 or 1-0
 M = anchor + 0.25 × (tanh(L / 10) − 0.5)
 ```
 
@@ -157,11 +157,11 @@ Both ingestion paths reserve `metadata.eloBreakdown` for the model identifier, p
 
 All four ranked endpoints require an access JWT. The API reads the joining player's name and rating from PostgreSQL. One Valkey Lua invocation handles active-match lookup, enqueue or heartbeat, opponent selection, both removals and publication of the ticket and two active pointers. Other requests cannot run between these operations. The script returns the caller's role on matched and ready tickets.
 
-The game sends a fresh `attemptId` for each search and reuses it for cancellation. Valkey remembers the cancellation for 120 seconds to block a delayed join. A cancellation removes only the matching queue entry or returns the existing assignment without renewing its lease. A different queued attempt or an unavailable assignment returns 409.
+The game sends a fresh `attemptId` for each search and reuses it for retries and cancellation. A new search retires the previous queued attempt for 120 seconds. Valkey remembers the cancellation for 120 seconds to block a delayed join. A cancellation removes only the matching queue entry or returns the existing assignment without renewing its lease. A different queued attempt or an unavailable assignment returns 409.
 
-The queue uses `queue:ranked` for rating and `queue:ranked:meta` for timestamps and display data. The script measures time in Valkey, discards candidates silent for over 30 seconds, and selects the closest eligible opponent by rating, breaking ties by queue age. The longer of the two waits determines the maximum rating gap. It starts at 100, widens to 250 at 10 seconds and 500 at 20 seconds, and becomes unrestricted at 30 seconds. Joins and polls scan the full queue atomically, so script time grows linearly with queue size. These scripts assume a single Redis keyspace on one shard.
+The queue uses `queue:ranked` for rating and `queue:ranked:meta` for timestamps and display data. The script measures time in Valkey, discards candidates silent for 15 seconds, and selects the closest eligible opponent by rating, breaking ties by queue age. The longer of the two waits determines the maximum rating gap. It starts at 100, widens to 250 at 10 seconds and 500 at 20 seconds, and becomes unrestricted at 30 seconds. Joins and polls scan the full queue atomically, so script time grows linearly with queue size. These scripts assume a single Redis keyspace on one shard.
 
-The player who queued first hosts. Only that player can publish a six-character uppercase alphanumeric EOS code. A ready session needs continued `GET /api/v1/ranked/status` polling during play. Each such heartbeat renews the 600-second lease for the ticket and both active pointers. Queue polling every two to three seconds also keeps the pre-match heartbeat fresh. Completing or disputing a match releases only pointers that still name its ticket.
+The player who queued first hosts. Unpublished assignments last 120 seconds. Only that player can publish a six-character uppercase alphanumeric EOS code. A ready session needs continued `GET /api/v1/ranked/status` polling during play. Heartbeats renew a 600-second lease on the ticket and both active pointers, capped at 11 minutes from first publication. A replacement code keeps the same deadline. The first accepted report starts a separate fixed 300-second settlement window. Queue polling every two to three seconds also keeps the pre-match heartbeat fresh. Completing or disputing a match releases only pointers that still name its ticket.
 
 ## Who can submit a result
 
@@ -171,9 +171,9 @@ Keep the HMAC key on trusted services. The dedicated server or simulator signs t
 
 ### EOS listen server
 
-Each JWT subject must be on the ticket, and both reported player IDs and the map must match it. The first report per player is immutable in a 300-second Redis hash. One atomic script compares result, winner ID and both scores. Agreement uses host combat statistics. If reports disagree, the API marks the ticket disputed, logs a warning and skips the database write.
+The host must publish the lobby before either player reports. Each JWT subject must be on the ticket, and both reported player IDs and the map must match it. The first report per player is immutable in a 300-second Redis hash. One atomic script compares result, winner ID and both scores. Agreement uses host combat statistics. If reports disagree, the API marks the ticket disputed, logs a warning and skips the database write.
 
-The API returns 202 while it waits for the other report. If the client stays silent for 15 seconds after the first host report, only the host can settle by retrying. The API preserves a client win in the host report. Otherwise the client forfeits. The decision is frozen on the ticket so retries can recover a failed database commit. No API process timer is required.
+The API returns 202 while it waits for the other report. A client retry after grace without a host report closes a dispute (409) with no rating change. Loss of the report hash while a reporting ticket survives also closes a dispute on retry. If the client stays silent for 15 seconds after the first host report, only the host can settle by retrying. The API preserves a client win in the host report, including a host forfeit. Otherwise the client forfeits. The decision is frozen on the ticket so retries can recover a failed database commit. No API process timer is required.
 
 ### Anti-cheat limits
 
