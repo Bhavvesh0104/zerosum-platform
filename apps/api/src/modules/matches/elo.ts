@@ -1,11 +1,11 @@
 import { rules } from "../config/ranked.js";
 
 const model = rules.rating;
-type Side = { elo: number; rank: number; kills: number };
+type Side = { elo: number; rank: number | null; kills: number };
 type Outcome = "sweep" | "decider" | "draw" | "forfeit" | "custom";
 
-function sensitivity(rank: number, size: number) {
-  if (size < model.minPlayers) return model.baseK;
+function sensitivity(rank: number | null, size: number) {
+  if (rank === null || size < model.minPlayers) return model.baseK;
   return model.tiers.find(t => rank * 100 <= size * t.topPercent)?.k ?? model.baseK;
 }
 

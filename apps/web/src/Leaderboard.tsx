@@ -4,6 +4,7 @@ import { useQuery } from "@tanstack/react-query";
 import { get, type Client, type Config, type Standing } from "./api";
 import { ChevronDown, ChevronLeft, ChevronRight, Search } from "./Icons";
 
+export const rankLabel = (rank: number | null) => rank === null ? "Unranked" : "#" + rank;
 export const percent = (n: number, total: number) => total && n ? (100 * n / total).toFixed(1) + "%" : "0%";
 
 export function Loading() {
@@ -34,7 +35,7 @@ export function Filter({ label, value, options, change }: {
 function Row({ player, self }: { player: Standing; self: boolean }) {
   const { rank, username, id, eloRating, wins, losses } = player;
   return <Link className={self ? "entry self" : "entry"} to={"/players/" + id}>
-    <b>#{rank}</b>
+    <b>{rankLabel(rank)}</b>
     <strong title={username}>{username}</strong>
     <b>{eloRating} PTS</b>
     <span>{player.kd?.toFixed(2) ?? "-"}</span>
@@ -137,7 +138,7 @@ export function Leaderboard({ client, userId }: { client: Client; userId?: strin
     </div>
     {scoped && <small className="qualification">Requires 5 {filters.get("sort") === "winRate" ? "decided matches" : "games"} in this selection.{hs && filter && " HS ranks reflect matching players."}</small>}
     {current && <Link className="standing" to={"/players/" + current.id}>
-      Your Standing <b>#{current.rank}</b><strong>{current.eloRating} PTS</strong>
+      Your Standing <b>{rankLabel(current.rank)}</b><strong>{current.eloRating} PTS</strong>
       <span>{current.wins}-{current.losses}</span><ChevronRight />
     </Link>}
     {board.isPending ? <Loading /> : board.isError ? <Failure error={board.error} retry={board.refetch} /> :
@@ -148,7 +149,7 @@ export function Leaderboard({ client, userId }: { client: Client; userId?: strin
         </div>
         {items.map(player => <Row key={player.id} player={player} self={userId === player.id} />)}
       </div> : <p className="empty">{filter ? "No players match your search." :
-        offset ? "No further players. Go back to the previous page." : filters.size ? "No qualifying players for these filters." : "No standings yet. Register to join the ladder."}</p>}
+        offset ? "No further players. Go back to the previous page." : filters.size ? "No qualifying players for these filters." : "No standings yet. Win or lose a match to join the ladder."}</p>}
     <div className="pagination">
       <small>Page {offset / 50 + 1}{total ? ` of ${Math.ceil(total / 50)} (${total} player${total === 1 ? "" : "s"})` : ""}{items.length ? ` / ${filter ? "Results" : "Ranks"} ${offset + 1}-${offset + items.length}` : ""}</small>
       <button disabled={!offset || board.isFetching} onClick={() => move(-1)}><ChevronLeft />Prev</button>

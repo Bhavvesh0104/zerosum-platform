@@ -1,6 +1,6 @@
 type Player = { id: string; username: string; eloRating: number };
 type Session = { accessToken: string; player: Player & { email: string } };
-export type Standing = Player & { kd: number; kills?: number; headshots?: number; wins: number; losses: number; rank: number };
+export type Standing = Player & { kd: number; kills?: number; headshots?: number; wins: number; losses: number; rank: number | null };
 export type Split = {
   mapName?: string; weapon?: string; games: number; kills: number; deaths: number;
   headshots: number; wins: number; losses: number; kd: number; winRate: number;

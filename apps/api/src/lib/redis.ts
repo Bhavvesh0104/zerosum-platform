@@ -1,3 +1,4 @@
+import { sql } from "drizzle-orm";
 import { z } from "zod";
 import { Redis } from "ioredis";
 import { db } from "../db/client.js";
@@ -11,7 +12,9 @@ export const redis = new Redis(env.REDIS_URL, {
 });
 redis.on("error", () => console.warn("Redis connection failed"));
 
-export const leaderboardKey = "leaderboard:global";
+// Keep older API instances' registration writes out of the decided-match ladder.
+export const leaderboardKey = "leaderboard:global:decided";
+export const rankedPlayer = sql`${players.wins} + ${players.losses} > 0`;
 
 const playerId = z.uuid();
 
@@ -34,10 +37,10 @@ export async function getTopRange(offset: number, limit: number) {
 }
 
 async function rebuild() {
-  const rows = await db.select({ id: players.id, score: players.eloRating }).from(players);
-  if (!rows.length) return;
+  const rows = await db.select({ id: players.id, score: players.eloRating }).from(players).where(rankedPlayer);
+  // Retire only the legacy cache, even when nobody qualifies yet.
   // Publish together. NX preserves scores written since the database snapshot.
-  const batch = redis.multi();
+  const batch = redis.multi().unlink("leaderboard:global");
   for (let i = 0; i < rows.length; i += 1000) {
     const entries = rows.slice(i, i + 1000).flatMap(row => [row.score, row.id]);
     batch.zadd(leaderboardKey, "NX", ...entries);

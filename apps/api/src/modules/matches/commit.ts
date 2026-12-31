@@ -41,7 +41,7 @@ export async function commitMatchResult(key: string, s: Summary, log: FastifyBas
     }).from(players).where(inArray(players.id, ids)).orderBy(asc(players.id)).for("update");
     if (!first || !second) throw new ApiError(404, "NOT_FOUND", "Unknown player");
     const [a, b] = first.id === ids[0] ? [first, second] : [second, first];
-    const hit = cached && cached.eloA === a.elo && cached.eloB === b.elo;
+    const hit = cached && a.wins + a.losses > 0 && b.wins + b.losses > 0 && cached.eloA === a.elo && cached.eloB === b.elo;
     const positions = hit ? cached : await sqlPositions(tx, a, b);
     const matchType = s.result !== "win" ? s.result : s.mode === "custom" ? "custom"
       : s.winnerScore - s.loserScore === 1 ? "decider" : "sweep";
@@ -81,14 +81,15 @@ export async function commitMatchResult(key: string, s: Summary, log: FastifyBas
         headshots: sql`${playerStats.headshots} + excluded.headshots`,
       },
     });
+    const entries: (string | number)[] = [];
     for (const change of changes) {
       const player = change.playerId === a.id ? a : b;
-      await tx.update(players).set({
-        eloRating: change.eloAfter, wins: player.wins + Number(s.winnerId === player.id),
-        losses: player.losses + Number(s.loserId === player.id),
-      }).where(eq(players.id, player.id));
+      const wins = player.wins + Number(s.winnerId === player.id);
+      const losses = player.losses + Number(s.loserId === player.id);
+      await tx.update(players).set({ eloRating: change.eloAfter, wins, losses }).where(eq(players.id, player.id));
+      if (wins + losses > 0) entries.push(change.eloAfter, player.id);
     }
-    return { created: true, match, changes, rebuild: !cached } as const;
+    return { created: true, match, entries, population: positions.size } as const;
   }).catch(async (error: unknown) => {
     // A failed statement aborts the transaction. Read the winner only after rollback.
     if (duplicate(error)) {
@@ -98,15 +99,15 @@ export async function commitMatchResult(key: string, s: Summary, log: FastifyBas
     throw error;
   });
 
-  if (outcome.created) {
+  if (outcome.created && outcome.entries.length) {
     try {
-      const entries = outcome.changes.flatMap(p => [p.eloAfter, p.playerId]);
-      const result = await redis.pipeline().zadd(leaderboardKey, ...entries).exec();
-      if (!result || result[0]?.[0]) throw new Error("Rank update failed");
+      const result = await redis.multi().zadd(leaderboardKey, ...outcome.entries).zcard(leaderboardKey).exec();
+      if (!result || result.some(([error]) => error)) throw new Error("Rank update failed");
+      // A first match can also be the first write after cache eviction.
+      if (Number(result[1]?.[1]) - Number(result[0]?.[1]) < outcome.population) void rebuildLeaderboardFromDb();
     } catch {
       log.warn({ matchId: outcome.match.id }, "Committed match but leaderboard update failed");
     }
   }
-  if (outcome.created && outcome.rebuild) void rebuildLeaderboardFromDb();
   return { created: outcome.created, match: outcome.match };
 }

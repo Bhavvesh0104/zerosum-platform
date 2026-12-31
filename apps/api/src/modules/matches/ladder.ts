@@ -2,8 +2,8 @@ import { sql } from "drizzle-orm";
 import type { db } from "../../db/client.js";
 import { leaderboardKey, redis } from "../../lib/redis.js";
 
-type Entry = { id: string; elo: number };
-type Positions = { size: number; rankA: number; rankB: number };
+type Entry = { id: string; elo: number; wins: number; losses: number };
+type Positions = { size: number; rankA: number | null; rankB: number | null };
 
 export async function cachedPositions(a: string, b: string) {
   // Pipeline one MULTI/EXEC so both ranks and the population share a snapshot.
@@ -17,9 +17,9 @@ export async function cachedPositions(a: string, b: string) {
 }
 
 export async function sqlPositions(tx: Pick<typeof db, "execute">, a: Entry, b: Entry) {
-  const rank = (p: Entry) => sql`(select count(*)::int + 1 from players
-    where (elo_rating, id) > (${p.elo}, ${p.id}::uuid))`;
-  const result = await tx.execute<Positions>(sql`select (select count(*)::int from players) as size,
+  const rank = (p: Entry) => !p.wins && !p.losses ? sql`null::int` : sql`(select count(*)::int + 1 from players
+    where wins + losses > 0 and (elo_rating, id) > (${p.elo}, ${p.id}::uuid))`;
+  const result = await tx.execute<Positions>(sql`select (select count(*)::int from players where wins + losses > 0) as size,
     ${rank(a)} as "rankA", ${rank(b)} as "rankB"`);
   return result.rows[0]!;
 }

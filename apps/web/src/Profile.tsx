@@ -2,7 +2,7 @@ import { useState } from "react";
 import { useInfiniteQuery, useQuery } from "@tanstack/react-query";
 import { Link, useParams } from "react-router-dom";
 import { get, type HistoryPage, type Match, type Profile, type Split } from "./api";
-import { Failure, Filter, Loading, mapLabel, percent, useConfig, weaponLabel } from "./Leaderboard";
+import { Failure, Filter, Loading, mapLabel, percent, rankLabel, useConfig, weaponLabel } from "./Leaderboard";
 import { ArrowLeft, ChevronDown } from "./Icons";
 
 function elapsed(time: string) {
@@ -89,7 +89,7 @@ export default function PlayerProfile() {
     <p className="stats-note">View career ranked totals and stats by map and weapon.</p>
     <dl>
       <div><dt>Rating</dt><dd>{player.eloRating} PTS</dd></div>
-      <div><dt>Global Rank</dt><dd>#{player.rank}</dd></div>
+      <div><dt>Global Rank</dt><dd>{rankLabel(player.rank)}</dd></div>
       <div><dt>W-L / Win %</dt><dd>{player.wins}-{player.losses} / {percent(player.wins, player.wins + player.losses)}</dd></div>
       <div><dt>K/D</dt><dd>{player.kd.toFixed(2)}</dd></div>
       <div><dt>HS Kills %</dt><dd>{percent(player.headshots ?? 0, player.kills ?? 0)}</dd></div>

@@ -13,7 +13,7 @@ const ue = { "x-client-type": "ue5", "x-client-version": "0.1.2" };
 const account = { username: "Player_1", email: "Test@Example.com", password: "secure_example" };
 const credentials = { identifier: account.username, password: account.password };
 type Session = { accessToken: string; player: { id: string }; refreshToken?: string };
-type Board = { items: { id: string; rank: number }[]; currentPlayer?: { id: string; rank: number } };
+type Board = { items: { id: string; rank: number }[]; currentPlayer?: { id: string; rank: number | null } };
 type History = { items: { matchId: string }[]; nextCursor: string | null };
 
 async function post(path: string, payload?: object, headers: Record<string, string> = {}) {
@@ -78,7 +78,7 @@ test("web cookie lifecycle and authenticated profile", async () => {
   expect(login.json()).not.toHaveProperty("refreshToken");
   const me = await app.inject({ url: "/api/v1/players/me", headers: bearer(login.json<Session>().accessToken) });
   expect(me.statusCode).toBe(200);
-  expect(me.json()).toMatchObject({ email: "test@example.com", rank: 1, eloRating: 1000, winRate: 0 });
+  expect(me.json()).toMatchObject({ email: "test@example.com", rank: null, eloRating: 1000, winRate: 0 });
   expect(me.json()).not.toHaveProperty("passwordHash");
   const old = login.cookies[0]!.value;
   const rotated = await post("refresh", undefined, web(old));
@@ -148,17 +148,17 @@ test("validation, auth failures, origin and conflict responses are sanitized", a
 
 async function seed() {
   const [a, b] = await db.insert(players).values(["alpha", "bravo"].map((username, index) => ({
-    username, email: username + "@example.com", passwordHash: "unused", eloRating: 1100 + index * 100,
+    username, email: username + "@example.com", passwordHash: "unused", losses: 1, eloRating: 900 + index * 300,
   }))).returning({ id: players.id });
   if (!a || !b) throw new Error("Missing fixture");
   return [a.id, b.id] as const;
 }
 
-test("registration after cache eviction restores existing players before pagination", async () => {
+test("registration never seeds the ladder and fallback pagination counts only decided records", async () => {
   await seed();
   expect((await post("register", account)).statusCode).toBe(201);
   const page = await app.inject("/api/v1/leaderboard?limit=1");
-  expect(page.json()).toMatchObject({ totalPlayers: 3, items: [{ username: "bravo" }] });
+  expect(page.json()).toMatchObject({ totalPlayers: 2, items: [{ username: "bravo" }] });
 });
 
 test("empty leaderboard pages retain the population with and without cache", async () => {
@@ -172,19 +172,24 @@ test("empty leaderboard pages retain the population with and without cache", asy
 
 test("Redis order, current player, SQL fallback and async repopulation", async () => {
   const session = (await post("register", account)).json<Session>();
+  const profile = await app.inject("/api/v1/players/" + session.player.id);
+  expect(profile.statusCode).toBe(200);
+  expect(profile.json()).toMatchObject({ rank: null, wins: 0, losses: 0 });
   const [a, b] = await seed();
-  expect(await redis.zscore(leaderboardKey, session.player.id)).toBe("1000");
+  expect(await redis.zscore(leaderboardKey, session.player.id)).toBeNull();
   await redis.zadd(leaderboardKey, 1500, a, 1200, b);
   const url = "/api/v1/leaderboard";
   const cached = await app.inject({ url: url + "?limit=2", headers: bearer(session.accessToken) });
-  expect(cached.json()).toHaveProperty("totalPlayers", 3);
+  expect(cached.json()).toHaveProperty("totalPlayers", 2);
   expect(cached.json<Board>().items.map(row => row.id)).toEqual([a, b]);
-  expect(cached.json<Board>().currentPlayer).toMatchObject({ id: session.player.id, rank: 3 });
+  expect(cached.json<Board>().currentPlayer).toMatchObject({ id: session.player.id, rank: null });
   await redis.del(leaderboardKey);
   const fallback = await app.inject(url);
-  expect(fallback.json()).toHaveProperty("totalPlayers", 3);
-  expect(fallback.json<Board>().items.map(row => row.id)).toEqual([b, a, session.player.id]);
-  await vi.waitFor(async () => expect(await redis.zrevrange(leaderboardKey, 0, -1)).toEqual([b, a, session.player.id]));
+  expect(fallback.json()).toHaveProperty("totalPlayers", 2);
+  expect(fallback.json()).toMatchObject({ items: [{ id: b, rank: 1 }, { id: a, rank: 2, eloRating: 900 }] });
+  const search = await app.inject({ url: url + "?search=Player_1", headers: bearer(session.accessToken) });
+  expect(search.json()).toMatchObject({ items: [], totalPlayers: 0, currentPlayer: { rank: null } });
+  await vi.waitFor(async () => expect(await redis.zrevrange(leaderboardKey, 0, -1)).toEqual([b, a]));
 });
 
 test("public profile and history preserve timestamp ties across page boundaries", async () => {

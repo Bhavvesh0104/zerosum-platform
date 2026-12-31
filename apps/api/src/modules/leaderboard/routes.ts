@@ -4,7 +4,7 @@ import { z } from "zod";
 import { db } from "../../db/client.js";
 import { players as p, playerStats as s } from "../../db/schema.js";
 import { benchmarkEnabled } from "../../env.js";
-import { redis, leaderboardKey, getTopRange, rebuildLeaderboardFromDb } from "../../lib/redis.js";
+import { redis, rankedPlayer, leaderboardKey, getTopRange, rebuildLeaderboardFromDb } from "../../lib/redis.js";
 import { authenticate } from "../auth/tokens.js";
 import { mapPool, weaponNames } from "../config/ranked.js";
 
@@ -23,12 +23,13 @@ export const breakdown = {
   kills: s.kills, deaths: s.deaths, headshots: s.headshots, kd, winRate: winRate(s),
 };
 
-export async function rankFor(player: { id: string; eloRating: number }) {
+export async function rankFor(player: { id: string; eloRating: number; wins: number; losses: number }) {
+  if (player.wins + player.losses <= 0) return null;
   const rank = await redis.zrevrank(leaderboardKey, player.id).catch(() => null);
   if (rank !== null) return rank + 1;
   void rebuildLeaderboardFromDb();
-  return 1 + await db.$count(p, or(gt(p.eloRating, player.eloRating),
-    and(eq(p.eloRating, player.eloRating), gt(p.id, player.id))));
+  return 1 + await db.$count(p, and(rankedPlayer, or(gt(p.eloRating, player.eloRating),
+    and(eq(p.eloRating, player.eloRating), gt(p.id, player.id)))));
 }
 
 async function page(offset: number, limit: number) {
@@ -37,7 +38,7 @@ async function page(offset: number, limit: number) {
     const { scores, totalPlayers } = cached;
     if (!scores.length) return { items: [], totalPlayers };
     const rows = await db.select(summary).from(p).leftJoin(s, globalStats)
-      .where(inArray(p.id, scores.map(score => score.id)));
+      .where(and(rankedPlayer, inArray(p.id, scores.map(score => score.id))));
     const byId = new Map(rows.map(row => [row.id, row]));
     if (byId.size === scores.length) {
       const items = scores.map((score, i) => ({ ...byId.get(score.id), ...score, rank: offset + i + 1 }));
@@ -45,8 +46,8 @@ async function page(offset: number, limit: number) {
     }
   }
   const result = await db.transaction(async tx => {
-    const totalPlayers = await tx.$count(p);
-    const rows = await tx.select(summary).from(p).leftJoin(s, globalStats)
+    const totalPlayers = await tx.$count(p, rankedPlayer);
+    const rows = await tx.select(summary).from(p).leftJoin(s, globalStats).where(rankedPlayer)
       .orderBy(sql`${desc(p.eloRating)} nulls last`, sql`${desc(p.id)} nulls last`).offset(offset).limit(limit);
     return { totalPlayers, items: rows.map((row, i) => ({ ...row, rank: offset + i + 1 })) };
   }, { isolationLevel: "repeatable read", accessMode: "read only" });
@@ -75,7 +76,7 @@ async function searchPlayers({ sort, map, weapon, limit, offset, search }: z.inf
     const ranked = tx.select({
       id: p.id, username: p.username,
       rank: sql<number>`row_number() over (order by ${metric} desc, ${p.id} desc)`.mapWith(Number).as("position"),
-    }).from(p).leftJoin(s, scope).where(scoped ? qualification(sort) : undefined).as("ranked");
+    }).from(p).leftJoin(s, scope).where(scoped ? qualification(sort) : rankedPlayer).as("ranked");
     const matches = sql`strpos(lower(${ranked.username}), lower(${search})) > 0`;
     const totalPlayers = await tx.$count(ranked, matches);
     const rows = () => tx.select({ ...fields, rank: ranked.rank }).from(ranked)
@@ -83,6 +84,10 @@ async function searchPlayers({ sort, map, weapon, limit, offset, search }: z.inf
     const items = await rows().where(matches).orderBy(ranked.rank).limit(limit).offset(offset);
     if (!id) return { items, totalPlayers };
     const currentPlayer = items.find(row => row.id === id) ?? (await rows().where(eq(ranked.id, id)))[0] ?? null;
+    if (!scoped && !currentPlayer) {
+      const [player] = await tx.select(summary).from(p).leftJoin(s, globalStats).where(eq(p.id, id));
+      return { items, totalPlayers, currentPlayer: player && { ...player, rank: null } };
+    }
     return { items, totalPlayers, currentPlayer };
   }, { isolationLevel: "repeatable read", accessMode: "read only" });
 }
@@ -118,9 +123,9 @@ export async function leaderboardRoutes(app: FastifyInstance) {
     app.get("/benchmark/leaderboard", options, async req => {
       const { offset, limit } = pagination.parse(req.query);
       const rank = sql<number>`row_number() over (order by ${p.eloRating} desc, ${p.id} desc)`.mapWith(Number);
-      const items = await db.select({ ...summary, rank }).from(p).leftJoin(s, globalStats)
+      const items = await db.select({ ...summary, rank }).from(p).leftJoin(s, globalStats).where(rankedPlayer)
         .orderBy(desc(p.eloRating), desc(p.id)).offset(offset).limit(limit);
-      return { items, totalPlayers: await db.$count(p) };
+      return { items, totalPlayers: await db.$count(p, rankedPlayer) };
     });
   }
   app.get("/leaderboard", options, async (req, reply) => {

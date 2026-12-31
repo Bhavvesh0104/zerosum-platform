@@ -542,6 +542,7 @@ test.each(["valkey", "postgres"])("tiered signed wins use %s positions and prese
   await db.insert(players).values(Array.from({ length: 98 }, (_, i) => ({
     username: "tier" + i, email: i + "@example.invalid", passwordHash: "unused",
   })));
+  await db.update(players).set({ wins: 1 });
   await rebuildLeaderboardFromDb();
   if (source === "postgres") await redis.del(leaderboardKey);
   const result = await dedicated(JSON.stringify({ ...summary(a,b), metadata: { venue: "test" } }));
@@ -558,6 +559,7 @@ test.each(["valkey", "postgres"])("tiered signed wins use %s positions and prese
 
 test("history exposes only public rating fields from the requested player's perspective", async () => {
   const a = await player(1200), b = await player(1000);
+  await db.update(players).set({ wins: 1 });
   await rebuildLeaderboardFromDb();
   const result = await dedicated(JSON.stringify({
     ...summary(a, b), result: "forfeit", metadata: { dispute: "private" },
@@ -587,6 +589,7 @@ test("history exposes only public rating fields from the requested player's pers
 
 test("stale Valkey scores cannot override locked ratings on a floor-limited win", async () => {
   const a = await player(100), b = await player(103);
+  await db.update(players).set({ wins: 1 });
   await redis.zadd(leaderboardKey, 2000, a.id, 103, b.id);
   const result = await dedicated(JSON.stringify(summary(a,b)));
   expect(result.statusCode).toBe(201);
@@ -609,6 +612,7 @@ test("dedicated forfeit burns a penalty without paying it to the winner in slot 
 
 test("tied ratings produce identical ZREVRANK, page and SQL fallback ranks", async () => {
   const group = await Promise.all([player(), player(), player()]);
+  await db.update(players).set({ losses: 1 });
   await rebuildLeaderboardFromDb();
   const url = "/api/v1/leaderboard";
   const cached = (await app.inject(url)).json();
@@ -688,7 +692,7 @@ test("scoped standings enforce sample size, rank off-page players and use the se
   }
   for (let i = 0; i < 4; i++) expect((await dedicated(data)).statusCode).toBe(201);
   expect(await board("sort=elo&limit=1")).toMatchObject({
-    totalPlayers: 3, items: [{ id: a.id, kd: 10 / 3, kills: 50, headshots: 20, winRate: 1, wins: 5 }],
+    totalPlayers: 2, items: [{ id: a.id, kd: 10 / 3, kills: 50, headshots: 20, winRate: 1, wins: 5 }],
   });
   expect(await board("map=L_Eden&limit=1", b)).toMatchObject({
     totalPlayers: 2, items: [{ id: a.id, games: 5 }], currentPlayer: { id: b.id, rank: 2 },
@@ -704,6 +708,7 @@ test("scoped standings enforce sample size, rank off-page players and use the se
   expect(await board("sort=kd&weapon=MP7&map=L_Eden&search=no_such_player", a)).toMatchObject({
     totalPlayers: 0, items: [], currentPlayer: { id: a.id, rank: 2 },
   });
+  expect(await board("weapon=MP5")).toMatchObject({ totalPlayers: 1, items: [{ id: b.id, kills: 0 }] });
   expect(await board("sort=kd&weapon=M4A1")).toMatchObject({ totalPlayers: 1, items: [{ id: a.id, kd: 45 }] });
   expect(await board("weapon=MP7&map=L_Nexus")).toEqual({ totalPlayers: 0, items: [] });
   expect(await board("sort=winRate&offset=2")).toEqual({ totalPlayers: 2, items: [] });
@@ -720,6 +725,12 @@ test("draws count toward K/D but never qualify an account for win rate on their 
   const a = await player(), b = await player();
   const body = JSON.stringify({ ...summary(a, b), result: "draw", winnerId: null, loserId: null, winnerScore: 0 });
   for (let i = 0; i < 5; i++) expect((await dedicated(body)).statusCode).toBe(201);
+  expect(await redis.zcard(leaderboardKey)).toBe(0);
+  await redis.zadd("leaderboard:global", 1000, a.id, 1000, b.id);
+  await rebuildLeaderboardFromDb();
+  expect(await redis.exists("leaderboard:global")).toBe(0);
+  expect(await redis.zcard(leaderboardKey)).toBe(0);
+  expect(await board("", a)).toMatchObject({ items: [], totalPlayers: 0, currentPlayer: { rank: null } });
   expect((await app.inject("/api/v1/leaderboard?sort=winRate")).json()).toEqual({ items: [], totalPlayers: 0 });
   expect((await app.inject("/api/v1/leaderboard?sort=kd")).json()).toMatchObject({
     totalPlayers: 2, items: [{ id: a.id, kd: 10 / 3, winRate: 0 }, { id: b.id, kd: 0.3, winRate: 0 }],
@@ -740,7 +751,7 @@ test("an aggregate write failure rolls back the match, history and ratings toget
   expect(await db.$count(playerMatchStats)).toBe(0);
   expect(await db.$count(playerStats)).toBe(1);
   expect((await record(a)).eloRating).toBe(1000);
-  expect(await redis.zscore(leaderboardKey, a.id)).toBe("1000");
+  expect(await redis.zscore(leaderboardKey, a.id)).toBeNull();
 });
 
 const allStats = () => db.select().from(playerStats).orderBy(playerStats.playerId, playerStats.mapName);

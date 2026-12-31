@@ -1,7 +1,12 @@
 import { afterEach, expect, it, vi } from "vitest";
 import { createClient } from "../src/api";
 
-import { headshotBoard } from "../src/Leaderboard";
+import { headshotBoard, rankLabel } from "../src/Leaderboard";
+
+it("labels unranked standings and numbered ranks", () => {
+  expect(rankLabel(null)).toBe("Unranked");
+  expect(rankLabel(1)).toBe("#1");
+});
 
 afterEach(() => vi.unstubAllGlobals());
 
