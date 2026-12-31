@@ -6,6 +6,7 @@ const guns = ["MP7", "MP5", "AK-103", "M4A1"];
 const github = "https://github.com/Bhavvesh0104";
 const releases = github + "/zerosum-releases";
 const platform = github + "/zerosum-platform";
+const showcaseVersion = "cf43c0f5";
 
 const repositories = [
   {
@@ -146,16 +147,22 @@ export function Home({
   arena: string;
   select: (name: string) => void;
 }) {
-  const [src, source] = useState("");
+  const [watching, setWatching] = useState(false);
   const [paused, setPaused] = useState(() =>
     typeof window !== "undefined" && window.matchMedia("(prefers-reduced-motion: reduce)").matches);
-  const running = !paused && !src;
+  const running = !paused && !watching;
   const [w, weapon] = useRotation(0, guns.length, 3000, running);
   const [map, chooseMap] = useRotation(maps.indexOf(arena), maps.length, 5000, running);
   const activeMap = maps[map] ?? arena;
   const modal = useRef<HTMLDialogElement>(null);
-  function watch(url: string) {
-    source(url);
+  const showcase = useRef<HTMLVideoElement>(null);
+  function skip(seconds: number) {
+    const video = showcase.current;
+    if (!video || !Number.isFinite(video.duration)) return;
+    video.currentTime = Math.max(0, Math.min(video.duration, video.currentTime + seconds));
+  }
+  function watch() {
+    setWatching(true);
     modal.current?.showModal();
   }
   return (
@@ -181,9 +188,9 @@ export function Home({
                 <Download />
                 Download for Windows <small>(v0.1.2)</small>
               </a>
-              <button onClick={() => watch("/media/Ranked_Match_Showcase.mp4")}>
+              <button onClick={watch}>
                 <Play fill="currentColor" />
-                Watch Ranked Match Preview
+                Watch Ranked Match Showcase
               </button>
             </div>
           </div>
@@ -256,17 +263,34 @@ export function Home({
         ))}
       </section>
       <About />
-      <dialog aria-label="Ranked match preview"
+      <dialog aria-label="Ranked match showcase"
         ref={modal}
+        onKeyDown={(e) => {
+          if (e.altKey || e.ctrlKey || e.metaKey || e.shiftKey) return;
+          if (e.key !== "ArrowLeft" && e.key !== "ArrowRight") return;
+          e.preventDefault();
+          skip(e.key === "ArrowLeft" ? -5 : 5);
+        }}
         onClick={(e) => {
           if (e.target === e.currentTarget) modal.current?.close();
         }}
-        onClose={() => source("")}
+        onClose={() => setWatching(false)}
       >
         <button aria-label="Close video" onClick={() => modal.current?.close()}>
           <X />
         </button>
-        {src && <video src={src} controls playsInline autoPlay />}
+        {watching && (
+          <video
+            ref={showcase}
+            poster="/media/Ranked_Match_Showcase.jpg?v=f80d8d72"
+            controls
+            playsInline
+            autoPlay
+          >
+            <source src={`/media/ranked-showcase?v=${showcaseVersion}`} type="video/mp4" />
+            <source src={`/media/Ranked_Match_Showcase.mp4?v=${showcaseVersion}`} type="video/mp4" />
+          </video>
+        )}
       </dialog>
     </>
   );

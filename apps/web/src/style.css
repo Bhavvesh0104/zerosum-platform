@@ -504,6 +504,9 @@ dialog button {
   margin-left: auto;
   padding: 14px;
 }
+dialog button:hover {
+  color: var(--cyan);
+}
 dialog video {
   width: 100%;
   max-height: 76vh;
