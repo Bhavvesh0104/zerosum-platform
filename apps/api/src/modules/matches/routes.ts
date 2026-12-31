@@ -30,7 +30,7 @@ export async function matchRoutes(app: FastifyInstance) {
   });
 
   app.post("/matches/:matchId/report", { onRequest: requireClientVersion }, async (req, reply) => {
-    const id = await authenticate(req.headers.authorization);
+    const id = await authenticate(req.headers.authorization, true);
     const { matchId } = z.strictObject({ matchId: z.uuid().toLowerCase() }).parse(req.params);
     const result = await reportMatch(matchId, id, reportSchema.parse(req.body), req.log);
     return reply.code(result.code).send(result.body);

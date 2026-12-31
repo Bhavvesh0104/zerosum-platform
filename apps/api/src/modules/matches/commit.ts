@@ -2,7 +2,7 @@ import { asc, eq, inArray, sql } from "drizzle-orm";
 import type { FastifyBaseLogger } from "fastify";
 import { db } from "../../db/client.js";
 import { matches, playerMatchStats, players, playerStats } from "../../db/schema.js";
-import { leaderboardKey, rebuildLeaderboardFromDb, redis } from "../../lib/redis.js";
+import { leaderboardKey, markMissedRatings, rebuildLeaderboardFromDb, redis } from "../../lib/redis.js";
 import { ApiError } from "../../middleware/errors.js";
 import { rateMatch } from "./elo.js";
 import { cachedPositions, sqlPositions } from "./ladder.js";
@@ -106,6 +106,7 @@ export async function commitMatchResult(key: string, s: Summary, log: FastifyBas
       // A first match can also be the first write after cache eviction.
       if (Number(result[1]?.[1]) - Number(result[0]?.[1]) < outcome.population) void rebuildLeaderboardFromDb();
     } catch {
+      markMissedRatings(s.playerStats.map(player => player.playerId));
       log.warn({ matchId: outcome.match.id }, "Committed match but leaderboard update failed");
     }
   }

@@ -52,7 +52,7 @@ async function token(subject: string, name: string, guest: boolean) {
 
 export async function oidcRoutes(app: FastifyInstance) {
   app.post("/token", { config: { rateLimit: { max: 10, timeWindow: 60000 } } }, async req => {
-    const id = await authenticate(req.headers.authorization);
+    const id = await authenticate(req.headers.authorization, true);
     const [player] = await db.select({ name: players.username }).from(players).where(eq(players.id, id));
     if (!player) throw new ApiError(401, "UNAUTHORIZED", "Unknown account");
     return token(id, player.name, false);

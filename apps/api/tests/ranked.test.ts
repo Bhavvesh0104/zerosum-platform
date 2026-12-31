@@ -23,8 +23,8 @@ async function player(eloRating = 1000) {
     username, email: username + "@example.invalid", passwordHash: "unused", eloRating,
   }).returning();
   if (!p) throw new Error("Missing fixture");
-  const { accessToken } = await issue(db, p);
-  return { id: p.id, headers: { "x-client-version": "0.1.2", authorization: "Bearer " + accessToken } };
+  const { accessToken } = await issue(db, p, true);
+  return { id: p.id, headers: { "x-client-version": "0.1.3", authorization: "Bearer " + accessToken } };
 }
 type Player = Awaited<ReturnType<typeof player>>;
 const summary = (a: Player, b: Player, mapName = "L_Eden") => ({
@@ -254,7 +254,7 @@ test("widening on heartbeat, earlier host, validated EOS handoff and host author
 });
 
 test("stale candidates are evicted and queue cancellation clears both structures", async () => {
-  expect((await app.inject({ url: "/api/v1/ranked/status", headers: { "x-client-version": "0.1.2" } })).statusCode).toBe(401);
+  expect((await app.inject({ url: "/api/v1/ranked/status", headers: { "x-client-version": "0.1.3" } })).statusCode).toBe(401);
   const a = await player(), b = await player();
   await join(a);
   await age(a, 15000, true);
@@ -525,6 +525,36 @@ test("client retries alone close a dispute and release both players after grace"
   expect(await db.$count(matches)).toBe(0);
 });
 
+test("a lone host draw expires disputed and cannot score or clear a rematch", async () => {
+  const { host, client, report, body, matchId } = await pair();
+  const draw = { ...body, winnerId: null, loserId: null, result: "draw", winnerScore: 0 };
+  expect((await report(host, draw)).statusCode).toBe(202);
+  await new Promise(resolve => setTimeout(resolve, env.REPORT_FORFEIT_GRACE_MS + 20));
+  const retry = await report(host); // A different retry cannot change the first report.
+  expect(retry.statusCode).toBe(409);
+  expect(retry.json()).toEqual({ status: "disputed" });
+  for (const p of [host, client]) {
+    expect((await poll(p)).json().status).toBe("idle");
+    expect(await record(p)).toMatchObject({ eloRating: 1000, wins: 0, losses: 0 });
+  }
+  for (const table of [matches, playerMatchStats, playerStats]) expect(await db.$count(table)).toBe(0);
+  expect((await join(host)).json().status).toBe("queued");
+  const next = (await join(client)).json<State>();
+  expect(next.matchId).not.toBe(matchId);
+  expect((await report(client, draw)).statusCode).toBe(409);
+  expect((await poll(host)).json().matchId).toBe(next.matchId);
+});
+
+test("matching draw reports still settle once", async () => {
+  const { host, client, report, body } = await pair();
+  const draw = { ...body, winnerId: null, loserId: null, result: "draw", winnerScore: 1, loserScore: 1 };
+  expect((await report(host, draw)).statusCode).toBe(202);
+  expect((await report(client, draw)).statusCode).toBe(201);
+  expect((await report(host, draw)).statusCode).toBe(200);
+  expect(await db.$count(matches)).toBe(1);
+  expect(await db.$count(playerMatchStats)).toBe(2);
+});
+
 test("host retry finalizes once after grace, using the first reported stats", async () => {
   const { host, client, report, body, matchId } = await pair();
   expect((await report(host)).statusCode).toBe(202);
@@ -608,6 +638,52 @@ test("dedicated forfeit burns a penalty without paying it to the winner in slot 
   expect(result.json()).toMatchObject({ metadata: { eloBreakdown: { burned: 8, transferA: -16 } } });
   expect((await record(a)).eloRating).toBe(976);
   expect((await record(b)).eloRating).toBe(1016);
+});
+
+test("a failed ladder write recovers existing members in persisted order", async () => {
+  const a = await player(995), b = await player(1005);
+  await db.update(players).set({ wins: 1 });
+  await rebuildLeaderboardFromDb();
+  // Force WRONGTYPE during publication, then restore the pre-match snapshot.
+  const snapshot = leaderboardKey + ":snapshot";
+  await redis.rename(leaderboardKey, snapshot);
+  await redis.set(leaderboardKey, "unavailable");
+  const payload = JSON.stringify(summary(a, b)), headers = signed(payload);
+  try {
+    expect((await dedicated(payload, headers)).statusCode).toBe(201);
+  } finally {
+    await redis.rename(snapshot, leaderboardKey);
+  }
+  expect((await dedicated(payload, headers)).statusCode).toBe(200);
+  expect(await db.$count(matches)).toBe(1);
+  for (const [p, rank] of [[a, 1], [b, 2]] as const) {
+    const { eloRating, username } = await record(p);
+    const expected = { id: p.id, eloRating, rank };
+    const history = (await app.inject("/api/v1/players/" + p.id + "/matches")).json();
+    expect(history.items).toMatchObject([{ eloAfter: eloRating }]);
+    expect((await board("search=" + username)).items).toMatchObject([expected]);
+    expect((await app.inject("/api/v1/players/" + p.id)).json()).toMatchObject(expected);
+    expect((await board("limit=1&offset=" + (rank - 1))).items).toMatchObject([expected]);
+    expect(await redis.zscore(leaderboardKey, p.id)).toBe(String(eloRating));
+  }
+});
+
+test("ladder recovery keeps a later result and rebuilds missing peers", async () => {
+  const a = await player(), b = await player(), c = await player();
+  await db.update(players).set({ wins: 1 });
+  await redis.set(leaderboardKey, "unavailable");
+  expect((await dedicated(JSON.stringify(summary(a, b)))).statusCode).toBe(201);
+  expect((await board("")).items).toHaveLength(3);
+  await redis.del(leaderboardKey);
+  const newer = await dedicated(JSON.stringify(summary(c, a)));
+  expect(newer.statusCode).toBe(201);
+  expect(newer.json().metadata.eloBreakdown.source).toBe("postgres");
+  const current = await record(a);
+  const [first, second] = await Promise.all([board(""), board("", a)]);
+  expect(first.items).toHaveLength(3);
+  expect(second.currentPlayer).toMatchObject({ id: a.id, eloRating: current.eloRating });
+  expect(await redis.zscore(leaderboardKey, a.id)).toBe(String(current.eloRating));
+  expect(await db.$count(matches)).toBe(2);
 });
 
 test("tied ratings produce identical ZREVRANK, page and SQL fallback ranks", async () => {
@@ -884,9 +960,9 @@ test("stale deployment settings cannot enable pre-patch clients", () => {
   for (const value of ["", "v0.1.2", "0.1.x", "0.01.2"]) {
     expect(() => parseEnv({ ...process.env, MIN_CLIENT_VERSION: value })).toThrow(/MIN_CLIENT_VERSION/);
   }
-  for (const value of [undefined, "0.1.1", "0.1.2", "0.1.10"]) {
+  for (const value of [undefined, "0.1.1", "0.1.2", "0.1.3", "0.1.10"]) {
     const config = parseEnv({ ...process.env, MIN_CLIENT_VERSION: value });
-    expect(config.MIN_CLIENT_VERSION).toBe(value === "0.1.10" ? value : "0.1.2");
+    expect(config.MIN_CLIENT_VERSION).toBe(value === "0.1.10" ? value : "0.1.3");
   }
 });
 
@@ -900,7 +976,7 @@ test("version validation compares all three numeric components", () => {
   }
 });
 
-test.each([undefined, "0.1.0", "0.1.1", "0.1.x", "0.1.2", "0.1.10"])("checks game version %s before processing requests", async version => {
+test.each([undefined, "0.1.0", "0.1.1", "0.1.x", "0.1.2", "0.1.3", "0.1.10"])("checks game version %s before processing requests", async version => {
   const current = await player();
   const headers: Record<string, string> = { authorization: current.headers.authorization };
   if (version) headers["x-client-version"] = version;
@@ -915,19 +991,19 @@ test.each([undefined, "0.1.0", "0.1.1", "0.1.x", "0.1.2", "0.1.10"])("checks gam
   for (const [method, path] of routes) {
     const response = await app.inject({ method, url: "/api/v1/" + path,
       headers: path.startsWith("auth/") ? { ...headers, "x-client-type": "ue5" } : headers });
-    if (version === "0.1.2" || version === "0.1.10") {
+    if (version === "0.1.3" || version === "0.1.10") {
       expect(response.statusCode, path).toBeLessThan(500);
       expect([404, 426, 429], path).not.toContain(response.statusCode);
       continue;
     }
     expect(response.statusCode).toBe(426);
     expect(response.json()).toMatchObject({ error: {
-      code: "CLIENT_UPDATE_REQUIRED", minClientVersion: "0.1.2",
-      message: "Update ZeroSum to version 0.1.2 or later to play.",
+      code: "CLIENT_UPDATE_REQUIRED", minClientVersion: "0.1.3",
+      message: "Update ZeroSum to version 0.1.3 or later to play.",
       downloadUrl: "https://zerosum-platform.pages.dev/",
     } });
   }
-  if (version !== "0.1.2" && version !== "0.1.10") expect(await redis.zcard("queue:ranked")).toBe(0);
+  if (version !== "0.1.3" && version !== "0.1.10") expect(await redis.zcard("queue:ranked")).toBe(0);
 });
 
 test("CORS preflight permits version headers", async () => {
@@ -951,7 +1027,7 @@ test("browser login still uses a refresh cookie without game headers", async () 
 });
 
 async function signIn(username: string): Promise<Player> {
-  const headers = { "x-client-type": "ue5", "x-client-version": "0.1.2" };
+  const headers = { "x-client-type": "ue5", "x-client-version": "0.1.3" };
   const account = { username, email: username + "@example.invalid", password: randomUUID() };
   const registration = await app.inject({ method: "POST", url: "/api/v1/auth/register", headers, payload: account });
   expect(registration.statusCode).toBe(201);
@@ -962,7 +1038,7 @@ async function signIn(username: string): Promise<Player> {
   return { id: accountPlayer.id, headers: { ...headers, authorization: "Bearer " + accessToken } };
 }
 
-test("two 0.1.2 logins pair, recover ready roles, settle once and see updated standings", async () => {
+test("two 0.1.3 logins pair, recover ready roles, settle once and see updated standings", async () => {
   const host = await signIn("FirstPlayer"), client = await signIn("SecondPlayer");
   const attempt = { attemptId: randomUUID() };
   expect((await ranked(host, "queue", "POST", attempt)).json()).toMatchObject({ status: "queued" });

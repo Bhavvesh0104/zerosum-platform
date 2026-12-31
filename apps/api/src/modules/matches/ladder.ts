@@ -1,11 +1,12 @@
 import { sql } from "drizzle-orm";
 import type { db } from "../../db/client.js";
-import { leaderboardKey, redis } from "../../lib/redis.js";
+import { leaderboardKey, ratingsPending, redis } from "../../lib/redis.js";
 
 type Entry = { id: string; elo: number; wins: number; losses: number };
 type Positions = { size: number; rankA: number | null; rankB: number | null };
 
 export async function cachedPositions(a: string, b: string) {
+  if (ratingsPending()) return;
   // Pipeline one MULTI/EXEC so both ranks and the population share a snapshot.
   const rows = await redis.multi()
     .zrevrank(leaderboardKey, a).zrevrank(leaderboardKey, b).zcard(leaderboardKey)

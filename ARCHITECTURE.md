@@ -83,7 +83,7 @@ erDiagram
 
 ## Game versions
 
-Fastify checks `X-Client-Version` against `MIN_CLIENT_VERSION` (defaults to `0.1.2` and cannot be set lower) before parsing ranked requests and client reports. Auth requests trigger the check only with `X-Client-Type: ue5`. Browser auth and HMAC submissions need no version. The API compares major, minor and patch as integers. Missing, malformed and older versions receive HTTP 426 even with a valid token.
+Fastify checks `X-Client-Version` against `MIN_CLIENT_VERSION` (defaults to `0.1.3` and cannot be set lower) before parsing ranked requests and client reports. Auth requests trigger the check only with `X-Client-Type: ue5`. Browser auth and HMAC submissions need no version. The API compares major, minor and patch as integers. Missing, malformed and older versions receive HTTP 426 even with a valid token.
 
 Clients supply the header, so it cannot prove which binary they run. The ranked `configVersion` identifies rule data independently of the game version.
 
@@ -91,9 +91,11 @@ Clients supply the header, so it cannot prove which binary they run. The ranked 
 
 The [UE contract](docs/ue5-api-contract.md) lists the routes and Epic registration fields. Only HS256 access JWTs authorize player APIs. POST `/api/v1/auth/oidc/token` and `/api/v1/auth/oidc/guest` issue five-minute RS256 EOS Connect ID tokens. EOS verifies them against `/.well-known/jwks.json`. The API assigns each guest a random subject without writing to the database. Set `OIDC_ISSUER`, `OIDC_AUDIENCE` and a persistent secret `OIDC_PRIVATE_KEY` on Render. Replacing the key changes the published kid and can interrupt outstanding logins while EOS caches keys.
 
+A completed game sign-in revokes prior game refresh families under the same player lock used for rotation. Game access tokens identify their family. The API checks for an unexpired, unrevoked member on each authenticated request. Rotation retains the family. Browser sessions use separate refresh records. Ranked routes, player reports and account EOS token requests require a game session.
+
 Password reset, 2FA changes and login verification use the same ten-minute Valkey challenge mechanism. Each code has a purpose-bound HMAC and five attempts. Lua handles one-time consumption. Before issuing a session or changing credentials, the API locks the player and rechecks the binding to the password hash and 2FA flag. Reset revokes every refresh family in that transaction.
 
-The API acknowledges reset requests before account lookup and sends email asynchronously in the same process. A restart can lose a pending delivery. Existing access JWTs expire normally.
+The API acknowledges reset requests before account lookup and sends email asynchronously in the same process. A restart can lose a pending delivery. Browser access JWTs expire normally.
 
 In production, the API sends email through [Brevo REST](https://developers.brevo.com/reference/send-transac-email) with secret `BREVO_API_KEY` and verified `BREVO_SENDER_EMAIL`. Valkey limits sends per address and caps the shared budget at 300 attempts per 24-hour window. Development and tests use a bounded in-memory inbox. Never log codes, tokens or private keys.
 
@@ -155,7 +157,7 @@ Both ingestion paths reserve `metadata.eloBreakdown` for the model identifier, p
 
 ## Queue and EOS
 
-All four ranked endpoints require an access JWT. The API reads the joining player's name and rating from PostgreSQL. One Valkey Lua invocation handles active-match lookup, enqueue or heartbeat, opponent selection, both removals and publication of the ticket and two active pointers. Other requests cannot run between these operations. The script returns the caller's role on matched and ready tickets.
+All four ranked endpoints require an active game access JWT. The API reads the joining player's name and rating from PostgreSQL. One Valkey Lua invocation handles active-match lookup, enqueue or heartbeat, opponent selection, both removals and publication of the ticket and two active pointers. Other requests cannot run between these operations. The script returns the caller's role on matched and ready tickets.
 
 The game sends a fresh `attemptId` for each search and reuses it for retries and cancellation. A new search retires the previous queued attempt for 120 seconds. Valkey remembers the cancellation for 120 seconds to block a delayed join. A cancellation removes only the matching queue entry or returns the existing assignment without renewing its lease. A different queued attempt or an unavailable assignment returns 409.
 
@@ -173,7 +175,7 @@ Keep the HMAC key on trusted services. The dedicated server or simulator signs t
 
 The host must publish the lobby before either player reports. Each JWT subject must be on the ticket, and both reported player IDs and the map must match it. The first report per player is immutable in a 300-second Redis hash. One atomic script compares result, winner ID and both scores. Agreement uses host combat statistics. If reports disagree, the API marks the ticket disputed, logs a warning and skips the database write.
 
-The API returns 202 while it waits for the other report. A client retry after grace without a host report closes a dispute (409) with no rating change. Loss of the report hash while a reporting ticket survives also closes a dispute on retry. If the client stays silent for 15 seconds after the first host report, only the host can settle by retrying. The API preserves a client win in the host report, including a host forfeit. Otherwise the client forfeits. The decision is frozen on the ticket so retries can recover a failed database commit. No API process timer is required.
+The API returns 202 while it waits for the other report. A client retry after grace without a host report closes a dispute (409) with no rating change. Loss of the report hash while a reporting ticket survives also closes a dispute on retry. If the client stays silent for 15 seconds after the first host report, only the host can settle by retrying. The API preserves a client win in the host report, including a host forfeit. A host-only draw closes as disputed with no match, rating or stats write. A host-only win counts as a client forfeit. The decision is frozen on the ticket so retries can recover a failed database commit. No API process timer is required.
 
 ### Anti-cheat limits
 
@@ -185,7 +187,7 @@ Server-side validation checks participants, score shape, map, time and combat bo
 
 Migration `0002_stage1` adds the disabled-by-default email flag and backfills global and map totals from relational history. Pause match writes during migration and cutover to keep aggregates consistent. Each settlement upserts `player_stats` in the match transaction. Empty map or weapon names denote totals. At most 20 rows per player cover the current pools. Only observed weapons accrue stats.
 
-Profile queries use the player primary-key prefix. Standings use the scope and games index with a five-game floor, or five decisions for win-rate sorting. The unfiltered rating leaderboard includes everyone. Filtered rating standings use global ratings and scoped stats. K/D and win rate use scoped counters without reading match JSON.
+Profile queries use the player primary-key prefix. Standings use the scope and games index with a five-game floor, or five decisions for win-rate sorting. The unfiltered rating leaderboard includes players with a win or loss. Filtered rating standings use global ratings and scoped stats. K/D and win rate use scoped counters without reading match JSON.
 
 ### Match transaction
 
@@ -193,9 +195,9 @@ Both ingestion routes use the same transaction. The API checks the key and locks
 
 ### Leaderboard updates and fallback
 
-After commit, one pipelined `ZADD` updates both scores. Cache failure emits a warning and leaves the durable result intact. A populated cache can temporarily contain stale scores after a failed write. Empty or unavailable leaderboard reads fall back to PostgreSQL and trigger a rebuild.
+After commit, one pipelined `ZADD` updates both scores. If the write fails, the API process tracks the affected players and uses SQL for rating calculations until repair. A rank or page request reads their latest ratings under shared row locks and updates Valkey. If repair fails, the request uses PostgreSQL. The pending list is local to that process and does not survive a restart. Empty or unavailable leaderboard reads fall back to PostgreSQL and trigger a rebuild.
 
-The public page reads `ZREVRANGE` and `ZCARD` together in one pipelined transaction. PostgreSQL fallback reads the count and rows from one repeatable-read snapshot. Registration rebuilds the ladder if its new member is the only entry after eviction. The page and individual rank queries use descending rating then descending UUID, matching reverse sorted-set order on ties. The history query uses the player ID and a descending timestamp/UUID cursor with microsecond precision.
+The public page reads `ZREVRANGE` and `ZCARD` together in one pipelined transaction. PostgreSQL fallback reads the count and rows from one repeatable-read snapshot. A match write that detects missing members requests a rebuild. The rebuild adds missing entries with `NX` to preserve newer scores. The page and individual rank queries use descending rating then descending UUID, matching reverse sorted-set order on ties. The history query uses the player ID and a descending timestamp/UUID cursor with microsecond precision.
 
 ## Local measurements
 

@@ -73,6 +73,8 @@ if clientRaw then
   end
 elseif first == 1 or id ~= t.host_id or now-host.submittedAtMs < tonumber(ARGV[3]) then
   return "waiting"
+elseif host.result == "draw" then
+  return dispute()
 end
 t.status = "finalizing"
 -- Missing confirmation must never turn the host's own recorded loss into a victory.

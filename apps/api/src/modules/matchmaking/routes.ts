@@ -45,17 +45,17 @@ async function queue(id: string, action: "join" | "poll" | "leave", attemptId = 
 export async function rankedRoutes(app: FastifyInstance) {
   app.addHook("onRequest", async (_req, reply) => { reply.header("Cache-Control", "no-store"); });
   app.addHook("onRequest", requireClientVersion);
-  app.post("/queue", async req => queue(await authenticate(req.headers.authorization), "join", attempt.parse(req.body)?.attemptId));
-  app.get("/status", async req => queue(await authenticate(req.headers.authorization), "poll"));
+  app.post("/queue", async req => queue(await authenticate(req.headers.authorization, true), "join", attempt.parse(req.body)?.attemptId));
+  app.get("/status", async req => queue(await authenticate(req.headers.authorization, true), "poll"));
   app.delete("/queue", async (req, reply) => {
-    const id = await authenticate(req.headers.authorization);
+    const id = await authenticate(req.headers.authorization, true);
     const attemptId = attempt.parse(req.body)?.attemptId;
     const state = await queue(id, "leave", attemptId);
     if (attemptId) return state;
     return reply.code(204).send();
   });
   app.post("/session", async req => {
-    const id = await authenticate(req.headers.authorization);
+    const id = await authenticate(req.headers.authorization, true);
     const { matchId, eosJoinCode } = z.strictObject({
       matchId: z.uuid().toLowerCase(), eosJoinCode: z.string().regex(/^[A-Z0-9]{6}$/),
     }).parse(req.body);

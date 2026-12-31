@@ -4,7 +4,7 @@ Use `https://zerosum-api-7eyn.onrender.com` directly over HTTPS. Send JSON bodie
 
 ## Client version
 
-Send `X-Client-Version: 0.1.2` on every game request. Use three decimal integers without a prefix, suffix or leading zeros. The API compares each component numerically against `MIN_CLIENT_VERSION` (defaults to `0.1.2` and cannot be set lower), so `0.1.10` follows `0.1.9`.
+Send `X-Client-Version: 0.1.3` on every game request. Use three decimal integers without a prefix, suffix or leading zeros. The API compares each component numerically against `MIN_CLIENT_VERSION` (defaults to `0.1.3` and cannot be set lower), so `0.1.10` follows `0.1.9`.
 
 The check covers auth requests with `X-Client-Type: ue5`, every `/ranked` route and `POST /matches/:matchId/report`. It applies even when the client already has an access token. Browser auth and HMAC-signed `POST /matches` skip the check.
 
@@ -14,8 +14,8 @@ A missing, malformed or older version returns HTTP 426. Stop ranked polling and 
 {
   "error": {
     "code": "CLIENT_UPDATE_REQUIRED",
-    "message": "Update ZeroSum to version 0.1.2 or later to play.",
-    "minClientVersion": "0.1.2",
+    "message": "Update ZeroSum to version 0.1.3 or later to play.",
+    "minClientVersion": "0.1.3",
     "downloadUrl": "https://zerosum-platform.pages.dev/",
     "requestId": "example"
   }
@@ -39,6 +39,8 @@ POST `/auth/login` with `{identifier,password}`. The identifier is a case-sensit
 
 ### UE sessions
 
+Only one game session per account can use the API. A completed game login replaces the previous game session. The older client signs out on its next authenticated request after refresh fails. Browser sessions stay separate. Sign in again after upgrading from a build with an unmarked refresh token. A pending email challenge does not replace the active session.
+
 Send `Authorization: Bearer <accessToken>` on authenticated calls. By default the access token lasts 900 seconds and the refresh token lasts seven days. Serialize `/auth/refresh` with body `{refreshToken}` and replace both tokens from its 200 response. Replaying a revoked refresh token revokes its entire family. Sign out via `/auth/logout` with the same body shape (204). Never ship the dedicated signing secret.
 
 ### Browser sessions
@@ -52,7 +54,7 @@ Send each code as a string of six ASCII digits. Preserve leading zeros. Each exp
 | POST | Body | Authentication and response |
 | --- | --- | --- |
 | `/auth/password/reset/request` | `{email}` | Public. 202 `{"status":"accepted"}` for any valid email, including unknown addresses and suppressed deliveries. |
-| `/auth/password/reset/confirm` | `{email,code,newPassword}` | Public. Same password rules as registration. 204 revokes all refresh families. Clear local tokens and sign in again. Existing access JWTs expire normally. |
+| `/auth/password/reset/confirm` | `{email,code,newPassword}` | Public. Same password rules as registration. 204 revokes all refresh families. Clear local tokens and sign in again. Browser access JWTs expire normally. Game access ends on revocation. |
 | `/auth/2fa/request` | `{enabled,password}` | Bearer plus current password. Boolean true enables, false disables. 202 `{"status":"email_code_required"}`, 409 if already in that state. |
 | `/auth/2fa/confirm` | `{enabled,code}` | Same account Bearer and same boolean. 204 applies the setting. Read `email2faEnabled` from `/players/me`. |
 
@@ -87,7 +89,7 @@ Public metadata at `GET /.well-known/openid-configuration` advertises the issuer
 
 Each round ends at five kills or 3:00 (`rules.timeLimitSec = 180`). More kills wins the round. A tied timeout consumes a round without awarding a point. Two wins end the match early. After three rounds the leader wins, including 1-0, and equal scores are a draw.
 
-Use the **ZeroSum accessToken** on every ranked call. Generate a fresh hyphenated GUID for each search. POST `{attemptId}` to `/ranked/queue` and poll `GET /ranked/status` every 2 to 3 seconds. Retry a failed POST with the same attempt ID. Queue entries go stale after 15 seconds of silence. The game cancels a search after five minutes. Unpublished assignments expire after 120 seconds. During setup poll every 2.5 seconds. During play poll every 60 seconds to renew the 600-second ready lease. The ready ticket and both assignments expire together at most 11 minutes after first publication, even if the code changes. After expiry status returns `idle`. Requeue with a fresh GUID. The first accepted report starts a fixed 300-second settlement lease for both assignments and the report hash. Polling cannot extend it. The queue and status endpoints both return 200. The fields depend on the queue state.
+Use the **game accessToken** on every ranked call. Generate a fresh hyphenated GUID for each search. POST `{attemptId}` to `/ranked/queue` and poll `GET /ranked/status` every 2 to 3 seconds. Retry a failed POST with the same attempt ID. Queue entries go stale after 15 seconds of silence. The game cancels a search after five minutes. Unpublished assignments expire after 120 seconds. During setup poll every 2.5 seconds. During play poll every 60 seconds to renew the 600-second ready lease. The ready ticket and both assignments expire together at most 11 minutes after first publication, even if the code changes. After expiry status returns `idle`. Requeue with a fresh GUID. The first accepted report starts a fixed 300-second settlement lease for both assignments and the report hash. Polling cannot extend it. The queue and status endpoints both return 200. The fields depend on the queue state.
 
 - `{status,waitSec}` for `idle` or `queued`.
 - `{status,role,matchId,opponent:{id,username,eloRating},mapName,rules}` for `matched_host` or `matched_client`.
@@ -133,7 +135,7 @@ Only trusted servers may POST `/matches` with this same schema, optional `mode` 
 
 ### Peer report responses
 
-- HTTP 202 carries `{status:"awaiting_peer",graceWindowMs}`. Retry the unchanged report. If only the client has reported, its retry after grace closes the ticket as disputed (409) without rating changes. A host retry after grace can settle a missing client. The grace window is at most 15 seconds. A host-reported client win stands in that case, including a host forfeit. Otherwise the API records a forfeit against the absent client. The API keeps each participant's first report unchanged.
+- HTTP 202 carries `{status:"awaiting_peer",graceWindowMs}`. Retry the unchanged report. If only the client has reported, its retry after grace closes the ticket as disputed (409) without rating changes. A host retry after grace can settle a missing client. The grace window is at most 15 seconds. A host-reported client win stands in that case, including a host forfeit. A host-only draw returns 409 disputed with no rating or stat changes. A host-only win records a forfeit against the absent client. The API keeps each participant's first report unchanged.
 - HTTP 409 with `{status:"disputed"}` ends the match without a rating change.
 - HTTP 201 or a replayed 200 returns the stored match with `id`, `idempotencyKey` (ticket ID), `playerAId`, `playerBId`, `winnerId`, `mode`, `result`, both scores, map name, duration, metadata and `playedAt`. Fetch the profile again for updated ratings.
 
@@ -145,7 +147,7 @@ GET `/leaderboard?limit=50&offset=0&sort=elo` accepts `sort=elo|kd|winRate`, opt
 
 Each item includes one-based rank, id, username, ranked rating points (`eloRating`), wins, losses, kills, headshots, kd and winRate. Sort descending by metric then descending UUID. K/D is kills divided by max(1, deaths). Win rate is wins divided by the sum of wins and losses. It is zero without decisions.
 
-The unfiltered rating leaderboard includes all accounts. Other queries include `games` and require five games in the selected scope. Win rate sorting requires five decisions. Draws count as games only. With filters, rating order uses each qualifying player's global rating, with combat and outcomes specific to the filter.
+The unfiltered rating leaderboard includes accounts with a win or loss. Other queries include `games` and require five games in the selected scope. Win rate sorting requires five decisions. Draws count as games only. With filters, rating order uses each qualifying player's global rating, with combat and outcomes specific to the filter.
 
 `totalPlayers` counts eligible accounts before pagination even on empty pages. Request another page while `offset + limit < totalPlayers`. A bearer adds `currentPlayer`, the signed-in player's item or null when unqualified.
 

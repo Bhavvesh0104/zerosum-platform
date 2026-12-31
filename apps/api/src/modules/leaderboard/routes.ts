@@ -4,7 +4,7 @@ import { z } from "zod";
 import { db } from "../../db/client.js";
 import { players as p, playerStats as s } from "../../db/schema.js";
 import { benchmarkEnabled } from "../../env.js";
-import { redis, rankedPlayer, leaderboardKey, getTopRange, rebuildLeaderboardFromDb } from "../../lib/redis.js";
+import { ensureRatings, redis, rankedPlayer, leaderboardKey, getTopRange, rebuildLeaderboardFromDb } from "../../lib/redis.js";
 import { authenticate } from "../auth/tokens.js";
 import { mapPool, weaponNames } from "../config/ranked.js";
 
@@ -25,7 +25,7 @@ export const breakdown = {
 
 export async function rankFor(player: { id: string; eloRating: number; wins: number; losses: number }) {
   if (player.wins + player.losses <= 0) return null;
-  const rank = await redis.zrevrank(leaderboardKey, player.id).catch(() => null);
+  const rank = await ensureRatings() ? await redis.zrevrank(leaderboardKey, player.id).catch(() => null) : null;
   if (rank !== null) return rank + 1;
   void rebuildLeaderboardFromDb();
   return 1 + await db.$count(p, and(rankedPlayer, or(gt(p.eloRating, player.eloRating),

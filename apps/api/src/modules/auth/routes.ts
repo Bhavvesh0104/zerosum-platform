@@ -76,7 +76,7 @@ export async function authRoutes(app: FastifyInstance, { mailer }: { mailer: Mai
       const [player] = await tx.insert(players).values({ username, email, passwordHash })
         .onConflictDoNothing().returning(identity);
       if (!player) throw new ApiError(409, "CONFLICT", "Username or email already registered");
-      return issue(tx, player);
+      return issue(tx, player, ue5(req));
     });
     return respond(req, reply.code(201), session);
   });
@@ -93,7 +93,7 @@ export async function authRoutes(app: FastifyInstance, { mailer }: { mailer: Mai
       return reply.code(202).send({ status: "email_code_required", challengeId });
     }
     const proof = { id: row.id, binding: binding(row) };
-    return respond(req, reply, await db.transaction(async tx => issue(tx, await lockedAccount(tx, proof))));
+    return respond(req, reply, await db.transaction(async tx => issue(tx, await lockedAccount(tx, proof), ue5(req))));
   });
 
   const verify = { config: { rateLimit: { max: 15, timeWindow: 60000 } } };
@@ -101,7 +101,7 @@ export async function authRoutes(app: FastifyInstance, { mailer }: { mailer: Mai
   app.post("/login/verify", verify, async (req, reply) => {
     const body = z.strictObject({ challengeId: z.uuid(), code }).parse(req.body);
     const proof = await verifyCode("login", body.challengeId, body.code);
-    const session = await db.transaction(async tx => issue(tx, await lockedAccount(tx, proof)));
+    const session = await db.transaction(async tx => issue(tx, await lockedAccount(tx, proof), ue5(req)));
     return respond(req, reply, session);
   });
 
@@ -160,7 +160,7 @@ export async function authRoutes(app: FastifyInstance, { mailer }: { mailer: Mai
     if (!raw && !ue5(req) && (req.query as { optional?: string }).optional === "1") {
       return reply.code(204).send();
     }
-    const session = raw && await consume(raw, "refresh");
+    const session = raw && await consume(raw, "refresh", ue5(req));
     if (!session) {
       if (!ue5(req)) reply.clearCookie(cookie, options);
       throw new ApiError(401, "INVALID_REFRESH", "Invalid refresh token");
@@ -170,7 +170,7 @@ export async function authRoutes(app: FastifyInstance, { mailer }: { mailer: Mai
 
   app.post("/logout", { config }, async (req, reply) => {
     const raw = readToken(req);
-    if (raw) await consume(raw, "logout");
+    if (raw) await consume(raw, "logout", ue5(req));
     if (!ue5(req)) reply.clearCookie(cookie, options);
     return reply.code(204).send();
   });

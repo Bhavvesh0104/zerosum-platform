@@ -45,13 +45,13 @@ it("includes the project email on the privacy page", () => {
 });
 
 it("links the Windows label to the matching release asset", () => {
-  expect(html).toContain("Download for Windows <small>(v0.1.2)</small>");
+  expect(html).toContain("Download for Windows <small>(v0.1.3)</small>");
   expect(html.match(/Download for Windows/g)).toHaveLength(1);
-  expect(html).toContain('href="https://github.com/Bhavvesh0104/zerosum-releases/releases/download/v0.1.2/ZeroSum-Win64-v0.1.2.zip"');
+  expect(html).toContain('href="https://github.com/Bhavvesh0104/zerosum-releases/releases/download/v0.1.3/ZeroSum-Win64-v0.1.3.zip"');
 });
 
 it("directs older players to the existing Windows download without a duplicate link", () => {
-  expect(html).toContain("<strong>Patch v0.1.2 is live.</strong> Running an older build? Update now to keep playing.");
+  expect(html).toContain("<strong>Patch v0.1.3 is live.</strong> Running an older build? Update now to keep playing.");
   expect(html.slice(html.indexOf("<aside"), html.indexOf("</aside>"))).not.toContain("href=");
   expect(html).toContain('aria-label="Dismiss release notice"');
   expect(html.indexOf("Dismiss release notice")).toBeLessThan(html.indexOf("Download for Windows"));

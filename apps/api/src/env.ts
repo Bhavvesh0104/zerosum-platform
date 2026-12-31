@@ -16,7 +16,7 @@ export function meetsMinimum(version: string, minimum: string) {
   return true;
 }
 
-const minimumSupportedVersion = "0.1.2";
+const minimumSupportedVersion = "0.1.3";
 const config = z.object({
   MIN_CLIENT_VERSION: clientVersion.default(minimumSupportedVersion)
     .transform(version => meetsMinimum(version, minimumSupportedVersion) ? version : minimumSupportedVersion),

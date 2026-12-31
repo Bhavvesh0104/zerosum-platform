@@ -60,7 +60,7 @@ const gun = (name: string) =>
 export const still = (name: string) =>
   "/media/maps/" + name.toLowerCase() + "/hero_still.webp";
 
-const dismissalKey = "zerosum.release.v0.1.2";
+const dismissalKey = "zerosum.release.v0.1.3";
 
 function ReleaseNotice() {
   const [dismissed, setDismissed] = useState(() => {
@@ -84,7 +84,7 @@ function ReleaseNotice() {
   return (
     <aside className="release-notice wrap" aria-label="Game update">
       <p>
-        <strong>Patch v0.1.2 is live.</strong> Running an older build? Update now to keep playing.
+        <strong>Patch v0.1.3 is live.</strong> Running an older build? Update now to keep playing.
       </p>
       <button type="button" aria-label="Dismiss release notice" onClick={dismiss}><X /></button>
     </aside>
@@ -182,11 +182,11 @@ export function Home({
               <a
                 className="primary"
                 href={
-                  releases + "/releases/download/v0.1.2/ZeroSum-Win64-v0.1.2.zip"
+                  releases + "/releases/download/v0.1.3/ZeroSum-Win64-v0.1.3.zip"
                 }
               >
                 <Download />
-                Download for Windows <small>(v0.1.2)</small>
+                Download for Windows <small>(v0.1.3)</small>
               </a>
               <button onClick={watch}>
                 <Play fill="currentColor" />

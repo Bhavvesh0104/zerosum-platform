@@ -9,7 +9,7 @@ import { matches, playerMatchStats, players } from "../src/db/schema.js";
 import { leaderboardKey, redis } from "../src/lib/redis.js";
 
 const app = buildApp();
-const ue = { "x-client-type": "ue5", "x-client-version": "0.1.2" };
+const ue = { "x-client-type": "ue5", "x-client-version": "0.1.3" };
 const account = { username: "Player_1", email: "Test@Example.com", password: "secure_example" };
 const credentials = { identifier: account.username, password: account.password };
 type Session = { accessToken: string; player: { id: string }; refreshToken?: string };
@@ -109,6 +109,48 @@ test("two simultaneous rotations cannot leave a surviving token", async () => {
   expect(responses.map(r => r.statusCode).toSorted()).toEqual([200, 401]);
   const next = responses.find(r => r.statusCode === 200)!.cookies[0]!.value;
   expect((await post("refresh", undefined, web(next))).statusCode).toBe(401);
+});
+
+test("a new game login replaces the earlier device without signing out the browser", async () => {
+  const first = (await post("register", account, ue)).json<Session>();
+  const browser = await post("login", credentials);
+  const queue = (session: Session, method: "POST" | "GET" | "DELETE") => app.inject({
+    method, url: "/api/v1/ranked/" + (method === "GET" ? "status" : "queue"),
+    headers: { ...ue, ...bearer(session.accessToken) },
+  });
+  expect((await queue(first, "POST")).statusCode).toBe(200);
+  const second = (await post("login", credentials, ue)).json<Session>();
+  expect((await queue(second, "POST")).statusCode).toBe(200);
+  for (const verb of ["GET", "DELETE", "POST"] as const) {
+    expect((await queue(first, verb)).statusCode).toBe(401);
+  }
+  for (const path of ["ranked/session", "matches/" + randomUUID() + "/report", "auth/oidc/token"]) {
+    const rejected = await app.inject({ method: "POST", url: "/api/v1/" + path,
+      headers: { ...ue, ...bearer(first.accessToken) }, payload: {} });
+    expect(rejected.statusCode).toBe(401);
+  }
+  expect((await post("refresh", { refreshToken: first.refreshToken }, ue)).statusCode).toBe(401);
+  expect((await post("logout", { refreshToken: first.refreshToken }, ue)).statusCode).toBe(204);
+  expect((await queue(second, "GET")).json().status).toBe("queued");
+  expect(await redis.zcard("queue:ranked")).toBe(1);
+  expect((await post("refresh", { refreshToken: second.refreshToken }, ue)).statusCode).toBe(200);
+  expect((await post("refresh", undefined, web(browser.cookies[0]!.value))).statusCode).toBe(200);
+  expect((await queue(browser.json<Session>(), "POST")).statusCode).toBe(401);
+});
+
+test("concurrent game logins leave one session and a failed login cannot replace it", async () => {
+  await post("register", account);
+  const responses = await Promise.all([post("login", credentials, ue), post("login", credentials, ue)]);
+  expect(responses.map(r => r.statusCode)).toEqual([200, 200]);
+  expect((await post("login", { ...credentials, password: "wrong" }, ue)).statusCode).toBe(401);
+  const states = await Promise.all(responses.map(async response => {
+    const { accessToken, refreshToken } = response.json<Session>();
+    const me = await app.inject({ url: "/api/v1/players/me", headers: bearer(accessToken) });
+    const refresh = await post("refresh", { refreshToken }, ue);
+    expect(refresh.statusCode).toBe(me.statusCode);
+    return me.statusCode;
+  }));
+  expect(states.toSorted()).toEqual([200, 401]);
 });
 
 test("UE5 uses only JSON throughout", async () => {

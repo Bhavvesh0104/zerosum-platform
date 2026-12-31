@@ -26,7 +26,7 @@ afterAll(async () => {
 
 const account = { username: "Tester", email: "tester@example.com", password: "example-password" };
 const credentials = { identifier: account.username, password: account.password };
-const ue = { "x-client-type": "ue5", "x-client-version": "0.1.2" };
+const ue = { "x-client-type": "ue5", "x-client-version": "0.1.3" };
 const bearer = (token: string) => ({ authorization: "Bearer " + token });
 const post = (path: string, payload?: object, headers: Record<string, string> = {}) => app.inject({
   method: "POST", url: "/api/v1/auth/" + path, payload, headers: { ...headers, "x-forwarded-for": "192.0.2." + ip },
@@ -166,6 +166,7 @@ test("2FA settings require password, account and OTP, login defers both transpor
   await toggle(session.accessToken, true);
   expect((await app.inject({ url: "/api/v1/players/me", headers })).json()).toHaveProperty("email2faEnabled", true);
   expect((await app.inject("/api/v1/players/" + session.player.id)).json()).not.toHaveProperty("email2faEnabled");
+  let current = session.accessToken;
   for (const client of [ue, {}]) {
     const count = await db.$count(refreshTokens);
     const login = await post("login", credentials, client);
@@ -179,6 +180,8 @@ test("2FA settings require password, account and OTP, login defers both transpor
     expect(result.statusCode).toBe(200);
     expect(result.json().accessToken).toBeTruthy();
     if (client === ue) {
+      expect((await app.inject({ url: "/api/v1/players/me", headers })).statusCode).toBe(401);
+      current = result.json().accessToken;
       expect(result.json().refreshToken).toHaveLength(43);
       expect(result.headers["set-cookie"]).toBeUndefined();
     } else {
@@ -187,7 +190,7 @@ test("2FA settings require password, account and OTP, login defers both transpor
     }
     expect((await post("login/verify", body, client)).statusCode).toBe(401);
   }
-  await toggle(session.accessToken, false);
+  await toggle(current, false);
   expect((await post("login", credentials)).statusCode).toBe(200);
 });
 
